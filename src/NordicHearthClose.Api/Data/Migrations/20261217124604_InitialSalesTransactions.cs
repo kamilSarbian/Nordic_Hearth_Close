@@ -18,6 +18,7 @@ namespace NordicHearthClose.Api.Data.Migrations
                     id = table.Column<Guid>(type: "uuid", nullable: false),
                     event_id = table.Column<Guid>(type: "uuid", nullable: false),
                     payment_id = table.Column<Guid>(type: "uuid", nullable: false),
+                    payload_sha256 = table.Column<string>(type: "character(64)", fixedLength: true, maxLength: 64, nullable: false),
                     public_order_number = table.Column<string>(type: "character varying(16)", maxLength: 16, nullable: false),
                     order_type = table.Column<string>(type: "character varying(16)", maxLength: 16, nullable: false),
                     currency = table.Column<string>(type: "character(3)", fixedLength: true, maxLength: 3, nullable: false),
@@ -33,6 +34,7 @@ namespace NordicHearthClose.Api.Data.Migrations
                     table.PrimaryKey("pk_sales_transactions", x => x.id);
                     table.CheckConstraint("ck_sales_transactions_currency", "currency = 'NOK'");
                     table.CheckConstraint("ck_sales_transactions_order_type", "order_type IN ('dine_in', 'takeaway')");
+                    table.CheckConstraint("ck_sales_transactions_payload_sha256_format", "payload_sha256 ~ '^[0-9a-f]{64}$'");
                     table.CheckConstraint("ck_sales_transactions_total_amount_positive", "total_amount > 0");
                 });
 

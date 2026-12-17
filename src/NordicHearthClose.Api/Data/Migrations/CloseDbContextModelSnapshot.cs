@@ -53,6 +53,13 @@ namespace NordicHearthClose.Api.Data.Migrations
                         .HasColumnType("character varying(16)")
                         .HasColumnName("order_type");
 
+                    b.Property<string>("PayloadSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .HasColumnName("payload_sha256")
+                        .IsFixedLength();
+
                     b.Property<Guid>("PaymentId")
                         .HasColumnType("uuid")
                         .HasColumnName("payment_id");
@@ -103,6 +110,8 @@ namespace NordicHearthClose.Api.Data.Migrations
                             t.HasCheckConstraint("ck_sales_transactions_currency", "currency = 'NOK'");
 
                             t.HasCheckConstraint("ck_sales_transactions_order_type", "order_type IN ('dine_in', 'takeaway')");
+
+                            t.HasCheckConstraint("ck_sales_transactions_payload_sha256_format", "payload_sha256 ~ '^[0-9a-f]{64}$'");
 
                             t.HasCheckConstraint("ck_sales_transactions_total_amount_positive", "total_amount > 0");
                         });

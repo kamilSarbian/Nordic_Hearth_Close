@@ -23,12 +23,16 @@ public sealed class CloseDbContext(DbContextOptions<CloseDbContext> options) : D
                 table.HasCheckConstraint(
                     "ck_sales_transactions_order_type",
                     "order_type IN ('dine_in', 'takeaway')");
+                table.HasCheckConstraint(
+                    "ck_sales_transactions_payload_sha256_format",
+                    "payload_sha256 ~ '^[0-9a-f]{64}$'");
             });
 
             entity.HasKey(t => t.Id).HasName("pk_sales_transactions");
             entity.Property(t => t.Id).HasColumnName("id").ValueGeneratedNever();
             entity.Property(t => t.EventId).HasColumnName("event_id");
             entity.Property(t => t.PaymentId).HasColumnName("payment_id");
+            entity.Property(t => t.PayloadSha256).HasColumnName("payload_sha256").HasMaxLength(64).IsFixedLength();
             entity.Property(t => t.PublicOrderNumber).HasColumnName("public_order_number").HasMaxLength(16);
             entity.Property(t => t.OrderType).HasColumnName("order_type").HasMaxLength(16);
             entity.Property(t => t.Currency).HasColumnName("currency").HasMaxLength(3).IsFixedLength();

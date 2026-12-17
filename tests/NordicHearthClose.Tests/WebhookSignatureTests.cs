@@ -1,14 +1,20 @@
 using System.Net;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using NordicHearthClose.Tests.Infrastructure;
 using static NordicHearthClose.Tests.Infrastructure.WebhookRequests;
 
 namespace NordicHearthClose.Tests;
 
+/// <summary>
+/// Every authentication failure must look identical to the caller (401 invalid_signature);
+/// the specific reason appears only in a Warning log without the secret or the signature.
+/// </summary>
 [Collection(PostgresCollection.Name)]
 public sealed class WebhookSignatureTests(PostgresFixture database) : IAsyncLifetime
 {
+    private const string WrongSecret = "a-different-secret-that-is-long-enough-xyz";
     private ApiFactory _factory = null!;
     private HttpClient _client = null!;
 
@@ -31,9 +37,9 @@ public sealed class WebhookSignatureTests(PostgresFixture database) : IAsyncLife
     [Fact]
     public async Task Signature_from_another_secret_returns_401()
     {
-        var response = await _client.SendAsync(Signed(ValidPayload(), secret: "a-different-secret-that-is-long-enough-xyz"));
+        var request = Signed(ValidPayload(), secret: WrongSecret);
 
-        await AssertUnauthorized(response, "invalid_signature");
+        await AssertRejected(request, "InvalidSignature");
     }
 
     [Fact]
@@ -47,7 +53,7 @@ public sealed class WebhookSignatureTests(PostgresFixture database) : IAsyncLife
             signed.Headers.GetValues("X-NH-Timestamp").Single(),
             signed.Headers.GetValues("X-NH-Signature").Single());
 
-        await AssertUnauthorized(await _client.SendAsync(request), "invalid_signature");
+        await AssertRejected(request, "InvalidSignature");
     }
 
     [Theory]
@@ -57,9 +63,7 @@ public sealed class WebhookSignatureTests(PostgresFixture database) : IAsyncLife
     {
         var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + offsetSeconds;
 
-        var response = await _client.SendAsync(Signed(ValidPayload(), timestamp: timestamp));
-
-        await AssertUnauthorized(response, "signature_timestamp_out_of_tolerance");
+        await AssertRejected(Signed(ValidPayload(), timestamp: timestamp), "TimestampOutOfTolerance");
     }
 
     [Theory]
@@ -73,7 +77,7 @@ public sealed class WebhookSignatureTests(PostgresFixture database) : IAsyncLife
             withTimestamp ? DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString() : null,
             withSignature ? "sha256=" + new string('0', 64) : null);
 
-        await AssertUnauthorized(await _client.SendAsync(request), "missing_signature_headers");
+        await AssertRejected(request, "MissingHeaders");
     }
 
     [Theory]
@@ -84,7 +88,7 @@ public sealed class WebhookSignatureTests(PostgresFixture database) : IAsyncLife
     {
         var request = Unsigned(Serialize(ValidPayload()), timestamp, "sha256=" + new string('0', 64));
 
-        await AssertUnauthorized(await _client.SendAsync(request), "invalid_signature_timestamp");
+        await AssertRejected(request, "InvalidTimestamp");
     }
 
     [Theory]
@@ -95,12 +99,34 @@ public sealed class WebhookSignatureTests(PostgresFixture database) : IAsyncLife
     {
         var request = Unsigned(Serialize(ValidPayload()), DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(), signature);
 
-        await AssertUnauthorized(await _client.SendAsync(request), "invalid_signature");
+        await AssertRejected(request, "InvalidSignature");
     }
 
-    private static async Task AssertUnauthorized(HttpResponseMessage response, string expectedCode)
+    private async Task AssertRejected(HttpRequestMessage request, string expectedLoggedReason)
     {
+        var sentSignature = request.Headers.TryGetValues("X-NH-Signature", out var values) ? values.Single() : null;
+        _factory.Logs.Clear();
+
+        var response = await _client.SendAsync(request);
+
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
-        Assert.Equal(expectedCode, (await response.ReadJsonAsync()).GetProperty("error_code").GetString());
+        var body = await response.ReadJsonAsync();
+        Assert.Equal("invalid_signature", body.GetProperty("error_code").GetString());
+        Assert.Equal("Signature verification failed.", body.GetProperty("message").GetString());
+
+        var logs = _factory.Logs.Entries;
+        var warning = Assert.Single(logs, l => l.Level == LogLevel.Warning && l.Message.StartsWith("Rejected webhook signature", StringComparison.Ordinal));
+        Assert.Equal($"Rejected webhook signature: {expectedLoggedReason}", warning.Message);
+
+        foreach (var entry in logs)
+        {
+            Assert.DoesNotContain(ApiFactory.ValidSecret, entry.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain(WrongSecret, entry.Message, StringComparison.Ordinal);
+            if (sentSignature is { Length: > 8 })
+            {
+                Assert.DoesNotContain(sentSignature, entry.Message, StringComparison.Ordinal);
+                Assert.DoesNotContain(sentSignature["sha256=".Length..], entry.Message, StringComparison.OrdinalIgnoreCase);
+            }
+        }
     }
 }

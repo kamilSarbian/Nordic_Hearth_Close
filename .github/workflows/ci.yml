@@ -25,6 +25,12 @@ jobs:
       - name: Build
         run: dotnet build --configuration Release --no-restore
 
+      # Fails when the EF Core model has changes that no migration captures.
+      - name: Check for missing EF Core migrations
+        run: |
+          dotnet tool restore
+          dotnet tool run dotnet-ef migrations has-pending-model-changes -p src/NordicHearthClose.Api -s src/NordicHearthClose.Api --configuration Release --no-build
+
       # Testcontainers starts postgres:17-alpine on the runner's Docker daemon.
       - name: Test
         run: dotnet test --configuration Release --no-build --logger "trx;LogFileName=test-results.trx" --results-directory TestResults

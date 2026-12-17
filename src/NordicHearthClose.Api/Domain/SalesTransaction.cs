@@ -9,6 +9,9 @@ public sealed class SalesTransaction
 
     public Guid PaymentId { get; set; }
 
+    /// <summary>Lowercase hex SHA-256 of the raw webhook body that created this row.</summary>
+    public required string PayloadSha256 { get; set; }
+
     public required string PublicOrderNumber { get; set; }
 
     public required string OrderType { get; set; }

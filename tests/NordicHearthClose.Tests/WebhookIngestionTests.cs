@@ -1,5 +1,7 @@
 using System.Net;
+using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using NordicHearthClose.Tests.Infrastructure;
 using static NordicHearthClose.Tests.Infrastructure.WebhookRequests;
 
@@ -29,19 +31,21 @@ public sealed class WebhookIngestionTests(PostgresFixture database) : IAsyncLife
     {
         var eventId = Guid.NewGuid();
         var paymentId = Guid.NewGuid();
+        var body = Serialize(ValidPayload(eventId, paymentId));
 
-        var response = await _client.SendAsync(Signed(ValidPayload(eventId, paymentId)));
+        var response = await _client.SendAsync(Signed(body));
 
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
-        var body = await response.ReadJsonAsync();
-        Assert.Equal("recorded", body.GetProperty("status").GetString());
-        var transactionId = body.GetProperty("transaction_id").GetGuid();
+        var json = await response.ReadJsonAsync();
+        Assert.Equal("recorded", json.GetProperty("status").GetString());
+        var transactionId = json.GetProperty("transaction_id").GetGuid();
 
         await using var db = database.CreateDbContext();
         var stored = await db.SalesTransactions.Include(t => t.Lines).SingleAsync();
         Assert.Equal(transactionId, stored.Id);
         Assert.Equal(eventId, stored.EventId);
         Assert.Equal(paymentId, stored.PaymentId);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(body)), stored.PayloadSha256);
         Assert.Equal("ROA-ABCDEFGHJK23", stored.PublicOrderNumber);
         Assert.Equal("dine_in", stored.OrderType);
         Assert.Equal("NOK", stored.Currency);
@@ -49,6 +53,7 @@ public sealed class WebhookIngestionTests(PostgresFixture database) : IAsyncLife
         Assert.Equal("demo", stored.PaymentProvider);
         Assert.Equal(new DateTimeOffset(2026, 12, 17, 11, 0, 0, TimeSpan.Zero), stored.SucceededAt);
         Assert.Equal(new DateOnly(2026, 12, 17), stored.BusinessDate);
+        Assert.Matches("^[0-9a-f]{64}$", stored.PayloadSha256);
 
         var lines = stored.Lines.OrderBy(l => l.Position).ToList();
         Assert.Equal(2, lines.Count);
@@ -79,14 +84,45 @@ public sealed class WebhookIngestionTests(PostgresFixture database) : IAsyncLife
         var body = Serialize(ValidPayload());
         var requests = Enumerable.Range(0, 20).Select(_ => Signed(body)).ToList();
 
+        _factory.Logs.Clear();
+
         var responses = await Task.WhenAll(requests.Select(request => _client.SendAsync(request)));
 
+        Assert.DoesNotContain(_factory.Logs.Entries, l => l.Level >= LogLevel.Error);
         Assert.DoesNotContain(responses, r => (int)r.StatusCode >= 500);
         Assert.Single(responses, r => r.StatusCode == HttpStatusCode.Created);
         Assert.Equal(19, responses.Count(r => r.StatusCode == HttpStatusCode.OK));
 
         await using var db = database.CreateDbContext();
         Assert.Equal(1, await db.SalesTransactions.CountAsync());
+        Assert.Equal(2, await db.SalesTransactionLines.CountAsync());
+    }
+
+    [Fact]
+    public async Task Same_event_id_with_different_amount_returns_409_event_payload_mismatch_and_stores_nothing()
+    {
+        var eventId = Guid.NewGuid();
+        var paymentId = Guid.NewGuid();
+        var original = ValidPayload(eventId, paymentId);
+        var changed = ValidPayload(eventId, paymentId);
+        changed.Lines()[0]["unit_price_amount"] = 11900L;
+        changed.Lines()[0]["line_total_amount"] = 23800L;
+        changed.Order()["total_amount"] = 36700L;
+        changed.Payment()["amount"] = 36700L;
+
+        var first = await _client.SendAsync(Signed(original));
+        _factory.Logs.Clear();
+        var second = await _client.SendAsync(Signed(changed));
+
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
+        Assert.Equal("event_payload_mismatch", (await second.ReadJsonAsync()).GetProperty("error_code").GetString());
+        Assert.DoesNotContain(_factory.Logs.Entries, l => l.Level >= LogLevel.Error);
+
+        await using var db = database.CreateDbContext();
+        var stored = await db.SalesTransactions.Include(t => t.Lines).SingleAsync();
+        Assert.Equal(34700L, stored.TotalAmount);
+        Assert.Equal(21800L, stored.Lines.Single(l => l.Position == 1).LineTotalAmount);
         Assert.Equal(2, await db.SalesTransactionLines.CountAsync());
     }
 
@@ -103,6 +139,7 @@ public sealed class WebhookIngestionTests(PostgresFixture database) : IAsyncLife
 
         await using var db = database.CreateDbContext();
         Assert.Equal(1, await db.SalesTransactions.CountAsync());
+        Assert.Equal(2, await db.SalesTransactionLines.CountAsync());
     }
 
     [Fact]

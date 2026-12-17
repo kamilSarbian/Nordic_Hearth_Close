@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using NordicHearthClose.Api.Common;
 
@@ -22,6 +23,9 @@ public static class PaymentWebhookEndpoint
                 "Headers: X-NH-Timestamp (unix seconds) and X-NH-Signature "
                 + "(sha256=<hex HMAC-SHA256(secret, timestamp + \".\" + raw body)>). "
                 + "Timestamps more than 300 seconds from server time are rejected. "
+                + "Every authentication failure returns 401 invalid_signature. "
+                + "Redelivering an event_id returns 200 duplicate_ignored for an identical body "
+                + "and 409 event_payload_mismatch for a different one. "
                 + "Amounts are integers in øre.")
             .Accepts<PaymentWebhookPayload>("application/json")
             .Produces<WebhookAcceptedResponse>(StatusCodes.Status201Created)
@@ -55,14 +59,10 @@ public static class PaymentWebhookEndpoint
             body);
         if (signatureCheck != SignatureCheck.Valid)
         {
-            logger.LogWarning("Rejected webhook: {SignatureCheck}", signatureCheck);
-            return signatureCheck switch
-            {
-                SignatureCheck.MissingHeaders => Unauthorized(WebhookErrorCodes.MissingSignatureHeaders, "Signature headers are required."),
-                SignatureCheck.InvalidTimestamp => Unauthorized(WebhookErrorCodes.InvalidSignatureTimestamp, "X-NH-Timestamp must be unix seconds."),
-                SignatureCheck.TimestampOutOfTolerance => Unauthorized(WebhookErrorCodes.SignatureTimestampOutOfTolerance, "X-NH-Timestamp is outside the allowed window."),
-                _ => Unauthorized(WebhookErrorCodes.InvalidSignature, "Signature is invalid."),
-            };
+            // The reason is for operators only; callers always see the same 401.
+            // Never log the secret, the signature header or the body.
+            logger.LogWarning("Rejected webhook signature: {SignatureFailureReason}", signatureCheck);
+            return Error(StatusCodes.Status401Unauthorized, WebhookErrorCodes.InvalidSignature, "Signature verification failed.");
         }
 
         PaymentWebhookPayload? payload;
@@ -87,7 +87,8 @@ public static class PaymentWebhookEndpoint
             return Results.Json(validationError, statusCode: StatusCodes.Status422UnprocessableEntity);
         }
 
-        var result = await recorder.RecordAsync(paymentEvent, cancellationToken);
+        var payloadSha256 = Convert.ToHexStringLower(SHA256.HashData(body));
+        var result = await recorder.RecordAsync(paymentEvent, payloadSha256, cancellationToken);
         switch (result.Status)
         {
             case RecordStatus.Created:
@@ -101,6 +102,11 @@ public static class PaymentWebhookEndpoint
             case RecordStatus.DuplicateEvent:
                 logger.LogInformation("Ignored duplicate event {EventId}", paymentEvent.EventId);
                 return Results.Json(new WebhookDuplicateResponse("duplicate_ignored"), statusCode: StatusCodes.Status200OK);
+            case RecordStatus.EventPayloadMismatch:
+                logger.LogWarning(
+                    "Event {EventId} was redelivered with a different payload; nothing stored",
+                    paymentEvent.EventId);
+                return Error(StatusCodes.Status409Conflict, WebhookErrorCodes.EventPayloadMismatch, "This event_id is already recorded with a different payload.");
             default:
                 logger.LogWarning(
                     "Event {EventId} reuses payment {PaymentId} that is already recorded",
@@ -138,9 +144,6 @@ public static class PaymentWebhookEndpoint
 
         return buffer.ToArray();
     }
-
-    private static IResult Unauthorized(string code, string message) =>
-        Error(StatusCodes.Status401Unauthorized, code, message);
 
     private static IResult Error(int statusCode, string code, string message) =>
         Results.Json(new ApiError(code, message), statusCode: statusCode);

@@ -3,10 +3,7 @@ namespace NordicHearthClose.Api.Webhooks;
 /// <summary>Stable error_code values returned by the webhook endpoint.</summary>
 public static class WebhookErrorCodes
 {
-    // 401
-    public const string MissingSignatureHeaders = "missing_signature_headers";
-    public const string InvalidSignatureTimestamp = "invalid_signature_timestamp";
-    public const string SignatureTimestampOutOfTolerance = "signature_timestamp_out_of_tolerance";
+    // 401: one code for every authentication failure; the specific reason is only logged.
     public const string InvalidSignature = "invalid_signature";
 
     // 400 / 413
@@ -15,6 +12,7 @@ public static class WebhookErrorCodes
 
     // 409
     public const string PaymentAlreadyRecorded = "payment_already_recorded";
+    public const string EventPayloadMismatch = "event_payload_mismatch";
 
     // 422
     public const string MissingField = "missing_field";

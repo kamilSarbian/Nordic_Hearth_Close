@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using NordicHearthClose.Api.Data;
 using NordicHearthClose.Api.Domain;
-using Npgsql;
 
 namespace NordicHearthClose.Api.Webhooks;
 
@@ -9,36 +8,54 @@ public enum RecordStatus
 {
     Created,
     DuplicateEvent,
+    EventPayloadMismatch,
     PaymentAlreadyRecorded,
 }
 
 public sealed record RecordResult(RecordStatus Status, Guid? TransactionId);
 
 /// <summary>
-/// Inserts a sales transaction and lets PostgreSQL's unique indexes decide idempotency.
+/// Inserts a sales transaction with INSERT ... ON CONFLICT DO NOTHING, so PostgreSQL's
+/// unique indexes decide idempotency and a duplicate never raises an exception.
 /// There is deliberately no "does it exist?" query before the insert.
 /// </summary>
 public sealed class SalesTransactionRecorder(CloseDbContext db, TimeProvider timeProvider)
 {
-    public async Task<RecordResult> RecordAsync(ValidatedPaymentEvent paymentEvent, CancellationToken cancellationToken)
+    public async Task<RecordResult> RecordAsync(
+        ValidatedPaymentEvent paymentEvent,
+        string payloadSha256,
+        CancellationToken cancellationToken)
     {
         var transactionId = Guid.CreateVersion7();
-        var transaction = new SalesTransaction
+        var occurredAt = paymentEvent.OccurredAt.ToUniversalTime();
+        var succeededAt = paymentEvent.SucceededAt.ToUniversalTime();
+        var businessDate = BusinessDate.For(paymentEvent.SucceededAt);
+        var receivedAt = timeProvider.GetUtcNow();
+
+        await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
         {
-            Id = transactionId,
-            EventId = paymentEvent.EventId,
-            PaymentId = paymentEvent.PaymentId,
-            PublicOrderNumber = paymentEvent.PublicOrderNumber,
-            OrderType = paymentEvent.OrderType,
-            Currency = paymentEvent.Currency,
-            TotalAmount = paymentEvent.TotalAmount,
-            PaymentProvider = paymentEvent.PaymentProvider,
-            OccurredAt = paymentEvent.OccurredAt.ToUniversalTime(),
-            SucceededAt = paymentEvent.SucceededAt.ToUniversalTime(),
-            BusinessDate = BusinessDate.For(paymentEvent.SucceededAt),
-            ReceivedAt = timeProvider.GetUtcNow(),
-            Lines = paymentEvent.Lines
-                .Select(line => new SalesTransactionLine
+            // No conflict target: covers ux_sales_transactions_event_id and
+            // ux_sales_transactions_payment_id. If a concurrent insert of the same key is
+            // still uncommitted, PostgreSQL waits for it and then skips this row.
+            var inserted = await db.Database
+                .SqlQuery<Guid>($"""
+                    INSERT INTO sales_transactions
+                        (id, event_id, payment_id, payload_sha256, public_order_number, order_type,
+                         currency, total_amount, payment_provider, occurred_at, succeeded_at,
+                         business_date, received_at)
+                    VALUES
+                        ({transactionId}, {paymentEvent.EventId}, {paymentEvent.PaymentId}, {payloadSha256},
+                         {paymentEvent.PublicOrderNumber}, {paymentEvent.OrderType}, {paymentEvent.Currency},
+                         {paymentEvent.TotalAmount}, {paymentEvent.PaymentProvider}, {occurredAt},
+                         {succeededAt}, {businessDate}, {receivedAt})
+                    ON CONFLICT DO NOTHING
+                    RETURNING id AS "Value"
+                    """)
+                .ToListAsync(cancellationToken);
+
+            if (inserted.Count == 1)
+            {
+                db.SalesTransactionLines.AddRange(paymentEvent.Lines.Select(line => new SalesTransactionLine
                 {
                     Id = Guid.CreateVersion7(),
                     SalesTransactionId = transactionId,
@@ -48,40 +65,28 @@ public sealed class SalesTransactionRecorder(CloseDbContext db, TimeProvider tim
                     Quantity = line.Quantity,
                     UnitPriceAmount = line.UnitPriceAmount,
                     LineTotalAmount = line.LineTotalAmount,
-                })
-                .ToList(),
-        };
-
-        db.SalesTransactions.Add(transaction);
-        try
-        {
-            // Header and lines go in one implicit database transaction.
-            await db.SaveChangesAsync(cancellationToken);
-            return new RecordResult(RecordStatus.Created, transactionId);
-        }
-        catch (DbUpdateException exception) when (IsIdempotencyConflict(exception))
-        {
-            db.ChangeTracker.Clear();
+                }));
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return new RecordResult(RecordStatus.Created, transactionId);
+            }
         }
 
-        // The database already rejected the insert. A concurrent duplicate may have hit
-        // either unique index first, so classify by event_id: the conflicting row is
-        // committed by now (PostgreSQL waits for it before raising 23505).
-        var existingId = await db.SalesTransactions
+        // Nothing was inserted, so the conflicting row is already committed. A fresh
+        // statement (outside the finished transaction) sees it; event_id decides the answer.
+        var existing = await db.SalesTransactions
             .AsNoTracking()
             .Where(t => t.EventId == paymentEvent.EventId)
-            .Select(t => (Guid?)t.Id)
+            .Select(t => new { t.Id, t.PayloadSha256 })
             .SingleOrDefaultAsync(cancellationToken);
 
-        return existingId is not null
-            ? new RecordResult(RecordStatus.DuplicateEvent, existingId)
-            : new RecordResult(RecordStatus.PaymentAlreadyRecorded, null);
-    }
-
-    private static bool IsIdempotencyConflict(DbUpdateException exception) =>
-        exception.InnerException is PostgresException
+        if (existing is null)
         {
-            SqlState: PostgresErrorCodes.UniqueViolation,
-            ConstraintName: CloseDbContext.EventIdUniqueIndex or CloseDbContext.PaymentIdUniqueIndex,
-        };
+            return new RecordResult(RecordStatus.PaymentAlreadyRecorded, null);
+        }
+
+        return existing.PayloadSha256 == payloadSha256
+            ? new RecordResult(RecordStatus.DuplicateEvent, existing.Id)
+            : new RecordResult(RecordStatus.EventPayloadMismatch, existing.Id);
+    }
 }
