@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/NordicHearthClose.Api/NordicHearthClose.Api.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/NordicHearthClose.Tests/NordicHearthClose.Tests.csproj" />
+  </Folder>
+</Solution>
