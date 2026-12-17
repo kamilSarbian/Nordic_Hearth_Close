@@ -7,7 +7,10 @@ using Microsoft.Extensions.Logging;
 namespace NordicHearthClose.Tests.Infrastructure;
 
 /// <summary>Hosts the real API in memory with explicit configuration overrides.</summary>
-public sealed class ApiFactory(string connectionString, string? webhookSecret) : WebApplicationFactory<Program>
+public sealed class ApiFactory(
+    string connectionString,
+    string? webhookSecret,
+    IReadOnlyDictionary<string, string?>? extraSettings = null) : WebApplicationFactory<Program>
 {
     public const string ValidSecret = "test-secret-0123456789-abcdefghij-KLMNOP";
 
@@ -18,12 +21,20 @@ public sealed class ApiFactory(string connectionString, string? webhookSecret) :
     {
         builder.UseEnvironment("Testing");
         builder.ConfigureAppConfiguration((_, configuration) =>
-            configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            var settings = new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Default"] = connectionString,
                 // Added last, so it also overrides a WEBHOOK_SECRET set in the machine's environment.
                 ["WEBHOOK_SECRET"] = webhookSecret ?? string.Empty,
-            }));
+            };
+            foreach (var (key, value) in extraSettings ?? new Dictionary<string, string?>())
+            {
+                settings[key] = value;
+            }
+
+            configuration.AddInMemoryCollection(settings);
+        });
         builder.ConfigureServices(services => services.AddSingleton<ILoggerProvider>(Logs));
     }
 }

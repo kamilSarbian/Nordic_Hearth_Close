@@ -11,7 +11,10 @@ public sealed record TransactionLineResponse(
     string Name,
     int Quantity,
     long UnitPriceAmount,
-    long LineTotalAmount);
+    long LineTotalAmount,
+    int VatRateBps,
+    long VatAmount,
+    long NetAmount);
 
 public sealed record TransactionResponse(
     Guid TransactionId,
@@ -26,6 +29,7 @@ public sealed record TransactionResponse(
     DateTimeOffset SucceededAt,
     DateOnly BusinessDate,
     DateTimeOffset ReceivedAt,
+    bool ReceivedAfterClose,
     IReadOnlyList<TransactionLineResponse> Lines);
 
 public sealed record TransactionListResponse(DateOnly BusinessDate, int Count, IReadOnlyList<TransactionResponse> Transactions);
@@ -70,9 +74,19 @@ public static class TransactionsEndpoint
                 t.SucceededAt,
                 t.BusinessDate,
                 t.ReceivedAt,
+                t.ReceivedAfterClose,
                 t.Lines
                     .OrderBy(l => l.Position)
-                    .Select(l => new TransactionLineResponse(l.Position, l.Category, l.Name, l.Quantity, l.UnitPriceAmount, l.LineTotalAmount))
+                    .Select(l => new TransactionLineResponse(
+                        l.Position,
+                        l.Category,
+                        l.Name,
+                        l.Quantity,
+                        l.UnitPriceAmount,
+                        l.LineTotalAmount,
+                        l.VatRateBps,
+                        l.VatAmount,
+                        l.NetAmount))
                     .ToList()))
             .ToListAsync(cancellationToken);
 

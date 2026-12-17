@@ -32,5 +32,8 @@ public sealed class SalesTransaction
 
     public DateTimeOffset ReceivedAt { get; set; }
 
+    /// <summary>True when the business day was already closed when this row was stored.</summary>
+    public bool ReceivedAfterClose { get; set; }
+
     public List<SalesTransactionLine> Lines { get; set; } = [];
 }

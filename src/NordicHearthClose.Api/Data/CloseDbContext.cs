@@ -12,6 +12,8 @@ public sealed class CloseDbContext(DbContextOptions<CloseDbContext> options) : D
 
     public DbSet<SalesTransactionLine> SalesTransactionLines => Set<SalesTransactionLine>();
 
+    public DbSet<BusinessDayClose> BusinessDayCloses => Set<BusinessDayClose>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<SalesTransaction>(entity =>
@@ -42,6 +44,7 @@ public sealed class CloseDbContext(DbContextOptions<CloseDbContext> options) : D
             entity.Property(t => t.SucceededAt).HasColumnName("succeeded_at");
             entity.Property(t => t.BusinessDate).HasColumnName("business_date");
             entity.Property(t => t.ReceivedAt).HasColumnName("received_at");
+            entity.Property(t => t.ReceivedAfterClose).HasColumnName("received_after_close").HasDefaultValue(false);
 
             entity.HasIndex(t => t.EventId).IsUnique().HasDatabaseName(EventIdUniqueIndex);
             entity.HasIndex(t => t.PaymentId).IsUnique().HasDatabaseName(PaymentIdUniqueIndex);
@@ -66,6 +69,12 @@ public sealed class CloseDbContext(DbContextOptions<CloseDbContext> options) : D
                 table.HasCheckConstraint(
                     "ck_sales_transaction_lines_line_total_matches",
                     "line_total_amount = unit_price_amount * quantity");
+                table.HasCheckConstraint(
+                    "ck_sales_transaction_lines_vat_rate_bps_range",
+                    "vat_rate_bps BETWEEN 0 AND 10000");
+                table.HasCheckConstraint(
+                    "ck_sales_transaction_lines_vat_plus_net_equals_total",
+                    "vat_amount + net_amount = line_total_amount");
             });
 
             entity.HasKey(l => l.Id).HasName("pk_sales_transaction_lines");
@@ -77,10 +86,35 @@ public sealed class CloseDbContext(DbContextOptions<CloseDbContext> options) : D
             entity.Property(l => l.Quantity).HasColumnName("quantity");
             entity.Property(l => l.UnitPriceAmount).HasColumnName("unit_price_amount");
             entity.Property(l => l.LineTotalAmount).HasColumnName("line_total_amount");
+            entity.Property(l => l.VatRateBps).HasColumnName("vat_rate_bps");
+            entity.Property(l => l.VatAmount).HasColumnName("vat_amount");
+            entity.Property(l => l.NetAmount).HasColumnName("net_amount");
 
             entity.HasIndex(l => new { l.SalesTransactionId, l.Position })
                 .IsUnique()
                 .HasDatabaseName("ux_sales_transaction_lines_transaction_position");
+        });
+
+        modelBuilder.Entity<BusinessDayClose>(entity =>
+        {
+            entity.ToTable("business_day_closes", table =>
+            {
+                table.HasCheckConstraint("ck_business_day_closes_report_number_positive", "report_number > 0");
+                table.HasCheckConstraint("ck_business_day_closes_transaction_count_nonnegative", "transaction_count >= 0");
+                table.HasCheckConstraint("ck_business_day_closes_gross_total_nonnegative", "gross_total >= 0");
+            });
+
+            entity.HasKey(c => c.Id).HasName("pk_business_day_closes");
+            entity.Property(c => c.Id).HasColumnName("id").ValueGeneratedNever();
+            entity.Property(c => c.BusinessDate).HasColumnName("business_date");
+            entity.Property(c => c.ReportNumber).HasColumnName("report_number");
+            entity.Property(c => c.ClosedAt).HasColumnName("closed_at");
+            entity.Property(c => c.TransactionCount).HasColumnName("transaction_count");
+            entity.Property(c => c.GrossTotal).HasColumnName("gross_total");
+            entity.Property(c => c.ReportJson).HasColumnName("report").HasColumnType("jsonb");
+
+            entity.HasIndex(c => c.BusinessDate).IsUnique().HasDatabaseName("ux_business_day_closes_business_date");
+            entity.HasIndex(c => c.ReportNumber).IsUnique().HasDatabaseName("ux_business_day_closes_report_number");
         });
     }
 }

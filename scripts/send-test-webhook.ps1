@@ -11,12 +11,15 @@
     $env:WEBHOOK_SECRET = '<the same secret the API was started with>'
     ./scripts/send-test-webhook.ps1
     ./scripts/send-test-webhook.ps1 -BaseUrl http://localhost:5014 -EventId 3f1c... # resend an event
+    ./scripts/send-test-webhook.ps1 -OrderType dine_in
 #>
 [CmdletBinding()]
 param(
     [string] $BaseUrl = 'http://localhost:5014',
     [string] $EventId = [guid]::NewGuid().ToString(),
-    [string] $PaymentId = [guid]::NewGuid().ToString()
+    [string] $PaymentId = [guid]::NewGuid().ToString(),
+    [ValidateSet('takeaway', 'dine_in')]
+    [string] $OrderType = 'takeaway'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,7 +41,7 @@ $payload = [ordered]@{
     occurred_at = $succeededAt
     order       = [ordered]@{
         public_order_number = "ROA-$suffix"
-        order_type          = 'takeaway'
+        order_type          = $OrderType
         currency            = 'NOK'
         total_amount        = [long]27700
         lines               = @(

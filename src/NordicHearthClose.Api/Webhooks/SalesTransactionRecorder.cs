@@ -19,7 +19,7 @@ public sealed record RecordResult(RecordStatus Status, Guid? TransactionId);
 /// unique indexes decide idempotency and a duplicate never raises an exception.
 /// There is deliberately no "does it exist?" query before the insert.
 /// </summary>
-public sealed class SalesTransactionRecorder(CloseDbContext db, TimeProvider timeProvider)
+public sealed class SalesTransactionRecorder(CloseDbContext db, VatPolicy vatPolicy, TimeProvider timeProvider)
 {
     public async Task<RecordResult> RecordAsync(
         ValidatedPaymentEvent paymentEvent,
@@ -34,6 +34,13 @@ public sealed class SalesTransactionRecorder(CloseDbContext db, TimeProvider tim
 
         await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
         {
+            // Shared business-day lock: a concurrent close of this day (exclusive lock) runs either
+            // entirely before this insert, which then sees the close row and is flagged late, or
+            // entirely after it, and then includes it in the Z report.
+            await db.Database.ExecuteSqlAsync(
+                $"SELECT pg_advisory_xact_lock_shared({AdvisoryLocks.BusinessDayClass}, {businessDate.DayNumber})",
+                cancellationToken);
+
             // No conflict target: covers ux_sales_transactions_event_id and
             // ux_sales_transactions_payment_id. If a concurrent insert of the same key is
             // still uncommitted, PostgreSQL waits for it and then skips this row.
@@ -42,12 +49,13 @@ public sealed class SalesTransactionRecorder(CloseDbContext db, TimeProvider tim
                     INSERT INTO sales_transactions
                         (id, event_id, payment_id, payload_sha256, public_order_number, order_type,
                          currency, total_amount, payment_provider, occurred_at, succeeded_at,
-                         business_date, received_at)
+                         business_date, received_at, received_after_close)
                     VALUES
                         ({transactionId}, {paymentEvent.EventId}, {paymentEvent.PaymentId}, {payloadSha256},
                          {paymentEvent.PublicOrderNumber}, {paymentEvent.OrderType}, {paymentEvent.Currency},
                          {paymentEvent.TotalAmount}, {paymentEvent.PaymentProvider}, {occurredAt},
-                         {succeededAt}, {businessDate}, {receivedAt})
+                         {succeededAt}, {businessDate}, {receivedAt},
+                         EXISTS (SELECT 1 FROM business_day_closes WHERE business_date = {businessDate}))
                     ON CONFLICT DO NOTHING
                     RETURNING id AS "Value"
                     """)
@@ -55,16 +63,24 @@ public sealed class SalesTransactionRecorder(CloseDbContext db, TimeProvider tim
 
             if (inserted.Count == 1)
             {
-                db.SalesTransactionLines.AddRange(paymentEvent.Lines.Select(line => new SalesTransactionLine
+                db.SalesTransactionLines.AddRange(paymentEvent.Lines.Select(line =>
                 {
-                    Id = Guid.CreateVersion7(),
-                    SalesTransactionId = transactionId,
-                    Position = line.Position,
-                    Category = line.Category,
-                    Name = line.Name,
-                    Quantity = line.Quantity,
-                    UnitPriceAmount = line.UnitPriceAmount,
-                    LineTotalAmount = line.LineTotalAmount,
+                    // VAT snapshot per line; totals are only ever sums of these rounded values.
+                    var vat = vatPolicy.ForLine(paymentEvent.OrderType, line.Category, line.LineTotalAmount);
+                    return new SalesTransactionLine
+                    {
+                        Id = Guid.CreateVersion7(),
+                        SalesTransactionId = transactionId,
+                        Position = line.Position,
+                        Category = line.Category,
+                        Name = line.Name,
+                        Quantity = line.Quantity,
+                        UnitPriceAmount = line.UnitPriceAmount,
+                        LineTotalAmount = line.LineTotalAmount,
+                        VatRateBps = vat.RateBps,
+                        VatAmount = vat.VatAmount,
+                        NetAmount = vat.NetAmount,
+                    };
                 }));
                 await db.SaveChangesAsync(cancellationToken);
                 await transaction.CommitAsync(cancellationToken);

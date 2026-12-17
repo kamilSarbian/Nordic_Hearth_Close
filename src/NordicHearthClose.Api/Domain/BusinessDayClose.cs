@@ -1,0 +1,21 @@
+namespace NordicHearthClose.Api.Domain;
+
+/// <summary>Immutable snapshot of one closed business day (Z report). A trigger rejects UPDATE and DELETE.</summary>
+public sealed class BusinessDayClose
+{
+    public Guid Id { get; set; }
+
+    public DateOnly BusinessDate { get; set; }
+
+    /// <summary>Gap-free sequence across all closes, starting at 1.</summary>
+    public int ReportNumber { get; set; }
+
+    public DateTimeOffset ClosedAt { get; set; }
+
+    public int TransactionCount { get; set; }
+
+    public long GrossTotal { get; set; }
+
+    /// <summary>The full Z report as JSON (jsonb), exactly as returned at close time.</summary>
+    public required string ReportJson { get; set; }
+}

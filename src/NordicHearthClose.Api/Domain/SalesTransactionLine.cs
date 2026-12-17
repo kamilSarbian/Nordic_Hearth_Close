@@ -20,4 +20,13 @@ public sealed class SalesTransactionLine
 
     /// <summary>Unit price times quantity, in minor units (øre).</summary>
     public long LineTotalAmount { get; set; }
+
+    /// <summary>VAT rate snapshot in basis points (2500 = 25 %).</summary>
+    public int VatRateBps { get; set; }
+
+    /// <summary>VAT included in <see cref="LineTotalAmount"/>, in øre.</summary>
+    public long VatAmount { get; set; }
+
+    /// <summary><see cref="LineTotalAmount"/> minus <see cref="VatAmount"/>, in øre.</summary>
+    public long NetAmount { get; set; }
 }

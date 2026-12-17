@@ -43,6 +43,26 @@ public static class WebhookRequests
         };
     }
 
+    /// <summary>A valid payload with the given order type, provider and lines; totals are derived.</summary>
+    public static Dictionary<string, object?> Payload(
+        string orderType,
+        string succeededAt,
+        string provider = "demo",
+        params (string Category, int Quantity, long UnitPrice)[] lines)
+    {
+        var payload = ValidPayload(succeededAt: succeededAt);
+        var builtLines = lines
+            .Select((line, index) => Line(index + 1, line.Category, $"{line.Category} item {index + 1}", line.Quantity, line.UnitPrice))
+            .ToList();
+        var total = lines.Sum(l => l.UnitPrice * l.Quantity);
+        payload.Order()["order_type"] = orderType;
+        payload.Order()["lines"] = builtLines;
+        payload.Order()["total_amount"] = total;
+        payload.Payment()["amount"] = total;
+        payload.Payment()["provider"] = provider;
+        return payload;
+    }
+
     public static Dictionary<string, object?> Line(int position, string category, string name, int quantity, long unitPrice) =>
         new()
         {

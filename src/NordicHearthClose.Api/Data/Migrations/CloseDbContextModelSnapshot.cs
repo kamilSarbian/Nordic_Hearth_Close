@@ -22,6 +22,58 @@ namespace NordicHearthClose.Api.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("NordicHearthClose.Api.Domain.BusinessDayClose", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateOnly>("BusinessDate")
+                        .HasColumnType("date")
+                        .HasColumnName("business_date");
+
+                    b.Property<DateTimeOffset>("ClosedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("closed_at");
+
+                    b.Property<long>("GrossTotal")
+                        .HasColumnType("bigint")
+                        .HasColumnName("gross_total");
+
+                    b.Property<string>("ReportJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("report");
+
+                    b.Property<int>("ReportNumber")
+                        .HasColumnType("integer")
+                        .HasColumnName("report_number");
+
+                    b.Property<int>("TransactionCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("transaction_count");
+
+                    b.HasKey("Id")
+                        .HasName("pk_business_day_closes");
+
+                    b.HasIndex("BusinessDate")
+                        .IsUnique()
+                        .HasDatabaseName("ux_business_day_closes_business_date");
+
+                    b.HasIndex("ReportNumber")
+                        .IsUnique()
+                        .HasDatabaseName("ux_business_day_closes_report_number");
+
+                    b.ToTable("business_day_closes", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_business_day_closes_gross_total_nonnegative", "gross_total >= 0");
+
+                            t.HasCheckConstraint("ck_business_day_closes_report_number_positive", "report_number > 0");
+
+                            t.HasCheckConstraint("ck_business_day_closes_transaction_count_nonnegative", "transaction_count >= 0");
+                        });
+                });
+
             modelBuilder.Entity("NordicHearthClose.Api.Domain.SalesTransaction", b =>
                 {
                     b.Property<Guid>("Id")
@@ -75,6 +127,12 @@ namespace NordicHearthClose.Api.Data.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)")
                         .HasColumnName("public_order_number");
+
+                    b.Property<bool>("ReceivedAfterClose")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("received_after_close");
 
                     b.Property<DateTimeOffset>("ReceivedAt")
                         .HasColumnType("timestamp with time zone")
@@ -139,6 +197,10 @@ namespace NordicHearthClose.Api.Data.Migrations
                         .HasColumnType("character varying(120)")
                         .HasColumnName("name");
 
+                    b.Property<long>("NetAmount")
+                        .HasColumnType("bigint")
+                        .HasColumnName("net_amount");
+
                     b.Property<int>("Position")
                         .HasColumnType("integer")
                         .HasColumnName("position");
@@ -154,6 +216,14 @@ namespace NordicHearthClose.Api.Data.Migrations
                     b.Property<long>("UnitPriceAmount")
                         .HasColumnType("bigint")
                         .HasColumnName("unit_price_amount");
+
+                    b.Property<long>("VatAmount")
+                        .HasColumnType("bigint")
+                        .HasColumnName("vat_amount");
+
+                    b.Property<int>("VatRateBps")
+                        .HasColumnType("integer")
+                        .HasColumnName("vat_rate_bps");
 
                     b.HasKey("Id")
                         .HasName("pk_sales_transaction_lines");
@@ -171,6 +241,10 @@ namespace NordicHearthClose.Api.Data.Migrations
                             t.HasCheckConstraint("ck_sales_transaction_lines_quantity_range", "quantity BETWEEN 1 AND 99");
 
                             t.HasCheckConstraint("ck_sales_transaction_lines_unit_price_positive", "unit_price_amount > 0");
+
+                            t.HasCheckConstraint("ck_sales_transaction_lines_vat_plus_net_equals_total", "vat_amount + net_amount = line_total_amount");
+
+                            t.HasCheckConstraint("ck_sales_transaction_lines_vat_rate_bps_range", "vat_rate_bps BETWEEN 0 AND 10000");
                         });
                 });
 

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using NordicHearthClose.Api.Data;
 using Testcontainers.PostgreSql;
 
@@ -20,13 +21,28 @@ public sealed class PostgresFixture : IAsyncLifetime
 
     public Task DisposeAsync() => _container.DisposeAsync().AsTask();
 
-    public CloseDbContext CreateDbContext() =>
-        new(new DbContextOptionsBuilder<CloseDbContext>().UseNpgsql(ConnectionString).Options);
+    public CloseDbContext CreateDbContext() => CreateDbContext(ConnectionString);
+
+    public static CloseDbContext CreateDbContext(string connectionString) =>
+        new(new DbContextOptionsBuilder<CloseDbContext>().UseNpgsql(connectionString).Options);
+
+    /// <summary>Creates an empty database in the same container (no migrations applied).</summary>
+    public async Task<string> CreateEmptyDatabaseAsync(string name)
+    {
+        await using (var connection = new NpgsqlConnection(ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand($"CREATE DATABASE \"{name}\"", connection);
+            await command.ExecuteNonQueryAsync();
+        }
+
+        return new NpgsqlConnectionStringBuilder(ConnectionString) { Database = name }.ConnectionString;
+    }
 
     public async Task ResetAsync()
     {
         await using var db = CreateDbContext();
-        await db.Database.ExecuteSqlRawAsync("TRUNCATE sales_transaction_lines, sales_transactions");
+        await db.Database.ExecuteSqlRawAsync("TRUNCATE sales_transaction_lines, sales_transactions, business_day_closes");
     }
 }
 

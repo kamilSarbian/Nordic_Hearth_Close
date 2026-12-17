@@ -26,6 +26,21 @@ public sealed class StartupConfigurationTests
         Assert.Contains("WEBHOOK_SECRET", validation.Message);
     }
 
+    [Theory]
+    [InlineData("Vat:DineInRateBps", "10001")]
+    [InlineData("Vat:TakeawayRateBps", "-1")]
+    [InlineData("Vat:StandardRateBps", "")]
+    public void App_does_not_start_with_an_invalid_vat_rule(string key, string value)
+    {
+        using var factory = new ApiFactory(UnusedConnectionString, ApiFactory.ValidSecret, new Dictionary<string, string?> { [key] = value });
+
+        var exception = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+
+        var validation = FindInChain<OptionsValidationException>(exception);
+        Assert.NotNull(validation);
+        Assert.Contains("Vat:", validation.Message);
+    }
+
     [Fact]
     public async Task App_starts_with_a_32_character_webhook_secret()
     {

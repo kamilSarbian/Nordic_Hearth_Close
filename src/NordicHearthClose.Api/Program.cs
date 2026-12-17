@@ -2,8 +2,10 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using NordicHearthClose.Api.Closing;
 using NordicHearthClose.Api.Configuration;
 using NordicHearthClose.Api.Data;
+using NordicHearthClose.Api.Domain;
 using NordicHearthClose.Api.Transactions;
 using NordicHearthClose.Api.Webhooks;
 
@@ -27,12 +29,21 @@ builder.Services.AddOptions<DatabaseOptions>()
         $"ConnectionStrings:{DatabaseOptions.ConnectionStringName} must be set.")
     .ValidateOnStart();
 
+builder.Services.AddOptions<VatOptions>()
+    .Bind(builder.Configuration.GetSection(VatOptions.SectionName))
+    .Validate(
+        VatOptions.IsValid,
+        "Vat:DineInRateBps, Vat:TakeawayRateBps and Vat:StandardRateBps must be set to 0-10000; categories must not be blank.")
+    .ValidateOnStart();
+
 builder.Services.AddDbContext<CloseDbContext>((services, options) =>
     options.UseNpgsql(services.GetRequiredService<IOptions<DatabaseOptions>>().Value.ConnectionString));
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<WebhookSignatureVerifier>();
+builder.Services.AddSingleton<VatPolicy>();
 builder.Services.AddScoped<SalesTransactionRecorder>();
+builder.Services.AddScoped<BusinessDayCloser>();
 
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
@@ -55,6 +66,7 @@ app.UseSwaggerUI(options =>
 app.MapHealthChecks("/health");
 app.MapPaymentWebhook();
 app.MapTransactions();
+app.MapBusinessDays();
 
 app.Run();
 
