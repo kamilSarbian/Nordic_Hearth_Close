@@ -45,6 +45,14 @@ public sealed class CloseDbContext(DbContextOptions<CloseDbContext> options) : D
             entity.Property(t => t.BusinessDate).HasColumnName("business_date");
             entity.Property(t => t.ReceivedAt).HasColumnName("received_at");
             entity.Property(t => t.ReceivedAfterClose).HasColumnName("received_after_close").HasDefaultValue(false);
+            entity.Property(t => t.ZReportNumber).HasColumnName("z_report_number");
+            entity.HasIndex(t => t.ZReportNumber).HasDatabaseName("ix_sales_transactions_z_report_number");
+            entity.HasOne<BusinessDayClose>()
+                .WithMany()
+                .HasForeignKey(t => t.ZReportNumber)
+                .HasPrincipalKey(c => c.ReportNumber)
+                .HasConstraintName("fk_sales_transactions_business_day_closes_z_report_number")
+                .OnDelete(DeleteBehavior.Restrict);
 
             entity.HasIndex(t => t.EventId).IsUnique().HasDatabaseName(EventIdUniqueIndex);
             entity.HasIndex(t => t.PaymentId).IsUnique().HasDatabaseName(PaymentIdUniqueIndex);
@@ -111,10 +119,11 @@ public sealed class CloseDbContext(DbContextOptions<CloseDbContext> options) : D
             entity.Property(c => c.ClosedAt).HasColumnName("closed_at");
             entity.Property(c => c.TransactionCount).HasColumnName("transaction_count");
             entity.Property(c => c.GrossTotal).HasColumnName("gross_total");
-            entity.Property(c => c.ReportJson).HasColumnName("report").HasColumnType("jsonb");
+            entity.Property(c => c.ReportJson).HasColumnName("report").HasColumnType("json");
 
             entity.HasIndex(c => c.BusinessDate).IsUnique().HasDatabaseName("ux_business_day_closes_business_date");
-            entity.HasIndex(c => c.ReportNumber).IsUnique().HasDatabaseName("ux_business_day_closes_report_number");
+            // Alternate key: unique and the FK target of sales_transactions.z_report_number.
+            entity.HasAlternateKey(c => c.ReportNumber).HasName("ak_business_day_closes_report_number");
         });
     }
 }

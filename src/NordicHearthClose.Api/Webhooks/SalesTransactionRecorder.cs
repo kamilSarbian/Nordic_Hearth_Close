@@ -34,11 +34,11 @@ public sealed class SalesTransactionRecorder(CloseDbContext db, VatPolicy vatPol
 
         await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
         {
-            // Shared business-day lock: a concurrent close of this day (exclusive lock) runs either
-            // entirely before this insert, which then sees the close row and is flagged late, or
-            // entirely after it, and then includes it in the Z report.
+            // Shared closing lock: a concurrent close (exclusive) runs either entirely before this
+            // insert, which then sees the close row and is flagged late, or entirely after it.
+            // Closes only move forward, so "late" means business_date <= the last closed date.
             await db.Database.ExecuteSqlAsync(
-                $"SELECT pg_advisory_xact_lock_shared({AdvisoryLocks.BusinessDayClass}, {businessDate.DayNumber})",
+                $"SELECT pg_advisory_xact_lock_shared({AdvisoryLocks.ClosingClass}, {AdvisoryLocks.ClosingObject})",
                 cancellationToken);
 
             // No conflict target: covers ux_sales_transactions_event_id and
@@ -55,7 +55,7 @@ public sealed class SalesTransactionRecorder(CloseDbContext db, VatPolicy vatPol
                          {paymentEvent.PublicOrderNumber}, {paymentEvent.OrderType}, {paymentEvent.Currency},
                          {paymentEvent.TotalAmount}, {paymentEvent.PaymentProvider}, {occurredAt},
                          {succeededAt}, {businessDate}, {receivedAt},
-                         EXISTS (SELECT 1 FROM business_day_closes WHERE business_date = {businessDate}))
+                         EXISTS (SELECT 1 FROM business_day_closes WHERE business_date >= {businessDate}))
                     ON CONFLICT DO NOTHING
                     RETURNING id AS "Value"
                     """)

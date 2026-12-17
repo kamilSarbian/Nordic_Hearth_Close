@@ -107,26 +107,46 @@ Simplified demo rules, not tax advice.
 Simplified demo rules, not tax advice.
 
 - `POST /api/business-days/{date}/close` closes one Europe/Oslo business date
-  (`YYYY-MM-DD`): `201` with the Z report the first time, `200` with the identical
-  report on every later call. An empty day can be closed (zero report). A date after
-  today in Oslo returns `422 business_date_in_future`; a malformed date `400`.
-- `GET /api/business-days/{date}/z-report` returns the stored report plus
-  `late_transaction_count`, or `404 business_day_not_closed`.
-- Report numbers are a gap-free sequence starting at 1. They are assigned inside the
-  close transaction under `pg_advisory_xact_lock`, and `business_date` and
-  `report_number` are both unique.
-- The report is stored as an immutable JSON snapshot in `business_day_closes`; a
-  database trigger rejects every UPDATE and DELETE.
-- Contents: `business_date`, `report_number`, `closed_at`, `currency`,
-  `transaction_count`, `gross_total`, `net_total`, `vat_total`, and breakdowns per VAT
-  rate (`gross`, `net`, `vat`), per category (`quantity`, `gross`), per order type and
-  per payment provider (`count`, `gross`).
+  (`YYYY-MM-DD`): `201` the first time, `200` with the byte-identical report on every
+  later call. An empty day can be closed (zero report). Today may be closed; a date after
+  today in Oslo returns `422 business_date_in_future`, a malformed date `400`.
+- Closes only move forward. Closing an open day on or before the last closed day returns
+  `409 day_before_last_close` with `last_closed_business_date` (an already closed day
+  still answers `200` with its report). If a day after the last close and before D has
+  transactions without a report, closing D returns `409 previous_day_not_closed` with the
+  earliest such `business_date`. Days without transactions never block and may be skipped.
+- A transaction is **late** when its `business_date` is on or before the last closed day
+  at the moment it is stored (`received_after_close = true`). That includes a skipped
+  empty day that later receives a transaction.
+- A report for D includes D's transactions **and** every earlier transaction that is not
+  in a report yet (all of them late). Every included transaction gets `z_report_number`
+  (shown by `GET /api/transactions`), so each transaction ends up in exactly one report.
+- Response of `POST close` and `GET /api/business-days/{date}/z-report`:
+
+  ```json
+  { "report": { ...immutable snapshot... }, "pending_late": { "count": 1, "gross": 27700 } }
+  ```
+
+  `report` is returned byte for byte as stored (PostgreSQL `json`, not `jsonb`).
+  `pending_late` is live: transactions of this day that arrived after its close and wait
+  for the next report. `GET` returns `404 business_day_not_closed` for an open day.
+- Snapshot contents: `schema_version` (first field, currently `1`), `business_date`,
+  `report_number`, `closed_at`, `currency`,
+  `transaction_count`, `gross_total`, `net_total`, `vat_total`, breakdowns per VAT rate
+  (`gross`, `net`, `vat`), per category (`quantity`, `gross`), per order type and per
+  payment provider (`count`, `gross`), and `late_from_earlier_dates`
+  (`count`, `gross`, `business_dates`). All totals and breakdowns cover everything the
+  report includes, late transactions too.
 - Invariant, checked in code before saving: gross by VAT rate = `gross_total` = gross by
   category = gross by order type = gross by payment provider.
-- A webhook for an already closed day is still stored (`201`) with
-  `received_after_close = true`. It never changes the snapshot; it only raises
-  `late_transaction_count`. Webhook inserts take a shared per-day advisory lock and the
-  close takes it exclusively, so every transaction is either in the report or late.
+- Report numbers are a gap-free sequence starting at 1; `business_date` and
+  `report_number` are unique and `report_number` is the foreign-key target of
+  `sales_transactions.z_report_number`. A database trigger rejects every UPDATE and
+  DELETE on `business_day_closes`.
+- Concurrency: webhook inserts take a shared PostgreSQL advisory lock and a close takes
+  it exclusively, so each transaction is committed either before a close (included, or
+  it blocks the close as an unclosed earlier day) or after it (late, picked up by the
+  next close). The exclusive hold also serializes report numbering.
 - Closing has no authentication yet (planned for the demo stage).
 
 ## Design decisions
@@ -141,5 +161,14 @@ Simplified demo rules, not tax advice.
   `422` is reserved for contract validation of a well-formed body.
 - **Swagger UI and OpenAPI** (`/swagger`, `/openapi/v1.json`) are exposed in every
   environment; this is a public portfolio demo.
+- **One global closing lock.** Webhook inserts hold a shared PostgreSQL advisory lock and a
+  day close holds it exclusively, so a close pauses incoming webhooks for a few
+  milliseconds. In exchange the ordering rules (forward-only closes,
+  `previous_day_not_closed`, late detection) hold under any concurrency.
+- **Closes only move forward.** Z report numbers grow together with `business_date`,
+  and every transaction lands in exactly one report: its own day's, or the next one if
+  it arrived late.
+- **Z report snapshots carry `schema_version`** (currently 1) as their first field, so
+  stored reports stay readable if the shape changes later.
 - **Migrations never run at application startup.** Apply them explicitly with
   `dotnet-ef database update`; CI fails if the model has changes without a migration.

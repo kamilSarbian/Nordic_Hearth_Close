@@ -37,10 +37,12 @@ namespace NordicHearthClose.Api.Data.Migrations
                 type: "bigint",
                 nullable: true);
 
-            // 2. Backfill with the default demo rule as it stood when this migration was written
-            //    (dine_in 2500 bps, takeaway 1500 bps, no category exceptions). Later changes to
-            //    the Vat options must not rewrite history, so the rule is frozen here on purpose.
-            //    numeric round() rounds half away from zero, matching VatCalculator.
+            // 2. Backfill with a frozen copy of the default demo rule (dine_in 2500 bps, takeaway
+            //    1500 bps, no category exceptions). This is deliberate: a migration must be
+            //    deterministic and give the same result in every environment, so it never reads
+            //    the Vat configuration, and later changes to that configuration do not rewrite
+            //    already stored lines. numeric round() rounds half away from zero, matching
+            //    VatCalculator.
             migrationBuilder.Sql("""
                 UPDATE sales_transaction_lines AS l
                 SET vat_rate_bps = CASE t.order_type WHEN 'dine_in' THEN 2500 ELSE 1500 END

@@ -16,6 +16,9 @@ public sealed class BusinessDayClose
 
     public long GrossTotal { get; set; }
 
-    /// <summary>The full Z report as JSON (jsonb), exactly as returned at close time.</summary>
+    /// <summary>
+    /// The full Z report as JSON text. Stored as PostgreSQL json (not jsonb), which keeps the
+    /// exact bytes, so every read returns the snapshot byte for byte as it was written.
+    /// </summary>
     public required string ReportJson { get; set; }
 }

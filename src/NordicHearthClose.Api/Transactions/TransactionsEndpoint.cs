@@ -30,6 +30,7 @@ public sealed record TransactionResponse(
     DateOnly BusinessDate,
     DateTimeOffset ReceivedAt,
     bool ReceivedAfterClose,
+    int? ZReportNumber,
     IReadOnlyList<TransactionLineResponse> Lines);
 
 public sealed record TransactionListResponse(DateOnly BusinessDate, int Count, IReadOnlyList<TransactionResponse> Transactions);
@@ -75,6 +76,7 @@ public static class TransactionsEndpoint
                 t.BusinessDate,
                 t.ReceivedAt,
                 t.ReceivedAfterClose,
+                t.ZReportNumber,
                 t.Lines
                     .OrderBy(l => l.Position)
                     .Select(l => new TransactionLineResponse(

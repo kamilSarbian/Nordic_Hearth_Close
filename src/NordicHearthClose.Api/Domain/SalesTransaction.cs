@@ -32,8 +32,17 @@ public sealed class SalesTransaction
 
     public DateTimeOffset ReceivedAt { get; set; }
 
-    /// <summary>True when the business day was already closed when this row was stored.</summary>
+    /// <summary>
+    /// True when, at insert time, a day on or after this transaction's business date was already
+    /// closed (business_date &lt;= last closed date). Such a transaction goes into the next report.
+    /// </summary>
     public bool ReceivedAfterClose { get; set; }
+
+    /// <summary>
+    /// Number of the Z report that includes this transaction; NULL until a close picks it up.
+    /// A late transaction is included by the next close after its own day was closed.
+    /// </summary>
+    public int? ZReportNumber { get; set; }
 
     public List<SalesTransactionLine> Lines { get; set; } = [];
 }

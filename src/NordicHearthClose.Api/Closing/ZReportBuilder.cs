@@ -2,11 +2,16 @@ namespace NordicHearthClose.Api.Closing;
 
 public sealed record ReportLine(string Category, int Quantity, long Gross, int VatRateBps, long Vat, long Net);
 
-public sealed record ReportTransaction(string OrderType, string PaymentProvider, long TotalAmount, IReadOnlyList<ReportLine> Lines);
+public sealed record ReportTransaction(
+    DateOnly BusinessDate,
+    string OrderType,
+    string PaymentProvider,
+    long TotalAmount,
+    IReadOnlyList<ReportLine> Lines);
 
 public sealed class ZReportInvariantException(string message) : Exception(message);
 
-/// <summary>Pure aggregation of one business day into a Z report. No I/O.</summary>
+/// <summary>Pure aggregation of everything one close includes into a Z report. No I/O.</summary>
 public static class ZReportBuilder
 {
     public const string Currency = "NOK";
@@ -17,6 +22,11 @@ public static class ZReportBuilder
         DateTimeOffset closedAt,
         IReadOnlyList<ReportTransaction> transactions)
     {
+        if (transactions.Any(t => t.BusinessDate > businessDate))
+        {
+            throw new ZReportInvariantException("A Z report cannot include transactions from a later business date.");
+        }
+
         var lines = transactions.SelectMany(t => t.Lines).ToList();
 
         // gross_total comes from transaction totals; every breakdown comes from lines or
@@ -47,7 +57,14 @@ public static class ZReportBuilder
             .Select(g => new PaymentProviderTotal(g.Key, g.Count(), g.Sum(t => t.TotalAmount)))
             .ToList();
 
+        var late = transactions.Where(t => t.BusinessDate < businessDate).ToList();
+        var lateFromEarlierDates = new LateFromEarlierDates(
+            late.Count,
+            late.Sum(t => t.TotalAmount),
+            late.Select(t => t.BusinessDate).Distinct().Order().ToList());
+
         var report = new ZReport(
+            ZReportJson.SchemaVersion,
             businessDate,
             reportNumber,
             closedAt,
@@ -59,7 +76,8 @@ public static class ZReportBuilder
             vatRates,
             categories,
             orderTypes,
-            providers);
+            providers,
+            lateFromEarlierDates);
 
         EnsureInvariants(report);
         return report;
@@ -76,6 +94,11 @@ public static class ZReportBuilder
         Check(report.PaymentProviders.Sum(p => p.Count) == report.TransactionCount, "Payment provider counts do not sum to transaction_count.");
         Check(report.VatRates.All(r => r.Net + r.Vat == r.Gross), "net + vat differs from gross for a VAT rate.");
         Check(report.NetTotal + report.VatTotal == report.GrossTotal, "net_total + vat_total differs from gross_total.");
+        Check(
+            report.LateFromEarlierDates.Count <= report.TransactionCount
+                && report.LateFromEarlierDates.Gross <= report.GrossTotal
+                && report.LateFromEarlierDates.BusinessDates.All(d => d < report.BusinessDate),
+            "late_from_earlier_dates is not a subset of the report.");
     }
 
     private static void Check(bool condition, string message)

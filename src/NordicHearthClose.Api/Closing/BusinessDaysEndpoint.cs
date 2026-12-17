@@ -1,13 +1,22 @@
 using System.Globalization;
+using System.Text;
 using NordicHearthClose.Api.Common;
 
 namespace NordicHearthClose.Api.Closing;
+
+/// <summary>409 body for previous_day_not_closed, naming the earliest blocking date.</summary>
+public sealed record PreviousDayNotClosedError(string ErrorCode, string Message, DateOnly BusinessDate);
+
+/// <summary>409 body for day_before_last_close: closes only move forward.</summary>
+public sealed record DayBeforeLastCloseError(string ErrorCode, string Message, DateOnly LastClosedBusinessDate);
 
 public static class BusinessDaysEndpoint
 {
     public const string InvalidBusinessDate = "invalid_business_date";
     public const string BusinessDateInFuture = "business_date_in_future";
     public const string BusinessDayNotClosed = "business_day_not_closed";
+    public const string PreviousDayNotClosed = "previous_day_not_closed";
+    public const string DayBeforeLastClose = "day_before_last_close";
 
     public static IEndpointRouteBuilder MapBusinessDays(this IEndpointRouteBuilder app)
     {
@@ -16,23 +25,33 @@ public static class BusinessDaysEndpoint
         group.MapPost("/{date}/close", CloseAsync)
             .WithName("CloseBusinessDay")
             .WithSummary("Close one Europe/Oslo business day (YYYY-MM-DD) and return its immutable Z report.")
-            .WithDescription("201 on the first close; 200 with the same report (same report_number) on every later call.")
-            .Produces<ZReportResponse>(StatusCodes.Status201Created)
-            .Produces<ZReportResponse>()
+            .WithDescription(
+                "201 on the first close; 200 with the byte-identical report on every later call. "
+                + "The report also includes late transactions from already closed earlier days. "
+                + "Closes only move forward: 409 day_before_last_close for an open day on or before the last "
+                + "closed day, 409 previous_day_not_closed when a day in between has unreported transactions.")
+            .Produces<ZReportEnvelope>(StatusCodes.Status201Created)
+            .Produces<ZReportEnvelope>()
             .Produces<ApiError>(StatusCodes.Status400BadRequest)
+            .Produces<PreviousDayNotClosedError>(StatusCodes.Status409Conflict)
+            .Produces<DayBeforeLastCloseError>(StatusCodes.Status409Conflict)
             .Produces<ApiError>(StatusCodes.Status422UnprocessableEntity);
 
         group.MapGet("/{date}/z-report", GetAsync)
             .WithName("GetZReport")
-            .WithSummary("Return the stored Z report of a closed business day plus late_transaction_count.")
-            .Produces<ZReportResponse>()
+            .WithSummary("Return the stored Z report of a closed day plus transactions pending for the next report.")
+            .Produces<ZReportEnvelope>()
             .Produces<ApiError>(StatusCodes.Status400BadRequest)
             .Produces<ApiError>(StatusCodes.Status404NotFound);
 
         return app;
     }
 
-    private static async Task<IResult> CloseAsync(string date, BusinessDayCloser closer, CancellationToken cancellationToken)
+    private static async Task<IResult> CloseAsync(
+        string date,
+        BusinessDayCloser closer,
+        HttpResponse response,
+        CancellationToken cancellationToken)
     {
         if (!TryParse(date, out var businessDate))
         {
@@ -47,10 +66,28 @@ public static class BusinessDaysEndpoint
         }
 
         var result = await closer.CloseAsync(businessDate, cancellationToken);
-        var body = ZReportResponse.From(result.Report, result.LateTransactionCount);
-        return result.Created
-            ? Results.Created($"/api/business-days/{date}/z-report", body)
-            : Results.Ok(body);
+        switch (result.Status)
+        {
+            case CloseStatus.PreviousDayNotClosed:
+                return Results.Json(
+                    new PreviousDayNotClosedError(
+                        PreviousDayNotClosed,
+                        "An earlier business day with transactions is not closed; close it first.",
+                        result.RelatedBusinessDate!.Value),
+                    statusCode: StatusCodes.Status409Conflict);
+            case CloseStatus.DayBeforeLastClose:
+                return Results.Json(
+                    new DayBeforeLastCloseError(
+                        DayBeforeLastClose,
+                        "Closes only move forward; this day is before the last closed business day.",
+                        result.RelatedBusinessDate!.Value),
+                    statusCode: StatusCodes.Status409Conflict);
+            case CloseStatus.Created:
+                response.Headers.Location = $"/api/business-days/{date}/z-report";
+                return RawJson(result.Body!, StatusCodes.Status201Created);
+            default:
+                return RawJson(result.Body!, StatusCodes.Status200OK);
+        }
     }
 
     private static async Task<IResult> GetAsync(string date, BusinessDayCloser closer, CancellationToken cancellationToken)
@@ -60,11 +97,15 @@ public static class BusinessDaysEndpoint
             return InvalidDate();
         }
 
-        var report = await closer.GetAsync(businessDate, cancellationToken);
-        return report is null
+        var body = await closer.GetAsync(businessDate, cancellationToken);
+        return body is null
             ? Results.Json(new ApiError(BusinessDayNotClosed, "This business day is not closed.", "date"), statusCode: StatusCodes.Status404NotFound)
-            : Results.Ok(report);
+            : RawJson(body, StatusCodes.Status200OK);
     }
+
+    // The stored snapshot is written verbatim; re-serializing could change its bytes.
+    private static IResult RawJson(string json, int statusCode) =>
+        Results.Text(json, "application/json", Encoding.UTF8, statusCode);
 
     private static bool TryParse(string value, out DateOnly date) =>
         DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date);

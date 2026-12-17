@@ -21,8 +21,15 @@ public sealed class VatCalculatorTests
         Assert.Equal(gross, line.VatAmount + line.NetAmount);
     }
 
-    // With 2500 and 1500 bps an exact half øre cannot occur (the fractions reduce to
-    // gross/5 and 3*gross/23, odd denominators). 1200 bps (3/28) produces real halves.
+    // Why the midpoint case uses 1200 bps:
+    // VAT = gross * bps / (10000 + bps). An exact half øre needs gross * bps / (10000 + bps) = k + 1/2,
+    // i.e. the reduced fraction must have an even denominator.
+    //   2500 bps: 2500 / 12500 = 1/5   -> VAT = g/5;   g mod 5  is 0..4, so the fraction is 0, .2, .4, .6 or .8
+    //   1500 bps: 1500 / 11500 = 3/23  -> VAT = 3g/23; 3g mod 23 is 0..22 and 23 is odd, so never exactly 23/2
+    // With an odd denominator d, r/d = 1/2 would need 2r = d, impossible, so neither rate can hit a midpoint.
+    //   1200 bps: 1200 / 11200 = 3/28  -> VAT = 3g/28; g = 14 gives 42/28 = 1.5, a real midpoint.
+    // Rounding away from zero is therefore exercised at 1200 bps; for 2500 and 1500 the decimal
+    // reference test below covers every gross amount up to 20000.
     [Theory]
     [InlineData(14L, 1200, 2L)]  // 1.5  -> 2
     [InlineData(42L, 1200, 5L)]  // 4.5  -> 5

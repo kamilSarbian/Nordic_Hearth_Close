@@ -42,7 +42,7 @@ namespace NordicHearthClose.Api.Data.Migrations
 
                     b.Property<string>("ReportJson")
                         .IsRequired()
-                        .HasColumnType("jsonb")
+                        .HasColumnType("json")
                         .HasColumnName("report");
 
                     b.Property<int>("ReportNumber")
@@ -56,13 +56,12 @@ namespace NordicHearthClose.Api.Data.Migrations
                     b.HasKey("Id")
                         .HasName("pk_business_day_closes");
 
+                    b.HasAlternateKey("ReportNumber")
+                        .HasName("ak_business_day_closes_report_number");
+
                     b.HasIndex("BusinessDate")
                         .IsUnique()
                         .HasDatabaseName("ux_business_day_closes_business_date");
-
-                    b.HasIndex("ReportNumber")
-                        .IsUnique()
-                        .HasDatabaseName("ux_business_day_closes_report_number");
 
                     b.ToTable("business_day_closes", null, t =>
                         {
@@ -146,6 +145,10 @@ namespace NordicHearthClose.Api.Data.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("total_amount");
 
+                    b.Property<int?>("ZReportNumber")
+                        .HasColumnType("integer")
+                        .HasColumnName("z_report_number");
+
                     b.HasKey("Id")
                         .HasName("pk_sales_transactions");
 
@@ -159,6 +162,9 @@ namespace NordicHearthClose.Api.Data.Migrations
 
                     b.HasIndex("PublicOrderNumber")
                         .HasDatabaseName("ix_sales_transactions_public_order_number");
+
+                    b.HasIndex("ZReportNumber")
+                        .HasDatabaseName("ix_sales_transactions_z_report_number");
 
                     b.HasIndex("BusinessDate", "SucceededAt")
                         .HasDatabaseName("ix_sales_transactions_business_date_succeeded_at");
@@ -246,6 +252,16 @@ namespace NordicHearthClose.Api.Data.Migrations
 
                             t.HasCheckConstraint("ck_sales_transaction_lines_vat_rate_bps_range", "vat_rate_bps BETWEEN 0 AND 10000");
                         });
+                });
+
+            modelBuilder.Entity("NordicHearthClose.Api.Domain.SalesTransaction", b =>
+                {
+                    b.HasOne("NordicHearthClose.Api.Domain.BusinessDayClose", null)
+                        .WithMany()
+                        .HasForeignKey("ZReportNumber")
+                        .HasPrincipalKey("ReportNumber")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_sales_transactions_business_day_closes_z_report_number");
                 });
 
             modelBuilder.Entity("NordicHearthClose.Api.Domain.SalesTransactionLine", b =>
