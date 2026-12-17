@@ -12,6 +12,9 @@ public sealed class BusinessDayClose
 
     public DateTimeOffset ClosedAt { get; set; }
 
+    /// <summary>"manual" or "auto". Not part of the report snapshot.</summary>
+    public required string ClosedBy { get; set; }
+
     public int TransactionCount { get; set; }
 
     public long GrossTotal { get; set; }

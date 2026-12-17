@@ -44,6 +44,9 @@ Invoke-RestMethod "http://localhost:5014/api/transactions?businessDate=$date" | 
 # 7. Close the day and read the Z report (201 first time, 200 with the same report after)
 Invoke-WebRequest "http://localhost:5014/api/business-days/$date/close" -Method Post -UseBasicParsing | Select-Object StatusCode, Content
 Invoke-RestMethod "http://localhost:5014/api/business-days/$date/z-report" | ConvertTo-Json -Depth 6
+
+# 8. Closing status: last close, last and next automatic close, unreported transactions
+Invoke-RestMethod "http://localhost:5014/api/business-days/status" | ConvertTo-Json -Depth 4
 ```
 
 `send-test-webhook.ps1 -OrderType dine_in` sends a dine-in order instead of takeaway.
@@ -147,7 +150,42 @@ Simplified demo rules, not tax advice.
   it exclusively, so each transaction is committed either before a close (included, or
   it blocks the close as an unclosed earlier day) or after it (late, picked up by the
   next close). The exclusive hold also serializes report numbering.
+- `closed_by` (`manual` or `auto`) records who closed the day. It is a column next to the
+  report, not part of the snapshot, so a report reads the same however it was closed.
 - Closing has no authentication yet (planned for the demo stage).
+
+## Automatic close
+
+A background service closes finished business days by itself, every night at
+`Closing:AutoCloseLocalTime` (default `03:00`, Europe/Oslo). Set
+`Closing:AutoCloseEnabled` to `false` to close only by hand. Both settings are checked at
+startup; the app refuses to start with an invalid time.
+
+- One run closes, in date order, every day after the last closed day up to and including
+  yesterday (Oslo) that has transactions without a Z report. Days without sales are
+  skipped, so no zero reports are produced. Today is never closed.
+- It uses the same closing code and the same lock as `POST .../close`, and stores
+  `closed_by = 'auto'`. If someone closed the day by hand a moment earlier, the run finds
+  nothing left to do.
+- If a run fails, the error is logged with the business date, the remaining days wait,
+  and the next run tries again. The service and the API keep running.
+- The next run is computed from the Oslo wall clock, so it stays at 03:00 local time
+  across daylight saving changes. A time that does not exist on the spring-forward night
+  (for example 02:30) runs at 03:00 instead; a time that occurs twice on the fall-back night
+  runs once, at its first occurrence.
+- `GET /api/business-days/status` returns `last_closed_business_date`, `last_auto_close`
+  (`at` and the `business_dates` it closed, or `null` before the first run since startup),
+  `next_auto_close_at` (`null` when disabled) and `unreported` (`count`, `gross`,
+  `earliest_business_date`) over every transaction not yet in a Z report, from any day.
+
+**Sleep on free hosting and catch-up.** Free hosting tiers put an idle app to sleep and
+wake it on the next request, so the process may simply not exist at 03:00. A missed timer
+is never replayed. Instead, every application start begins with a catch-up run: it closes
+every overdue day at once, oldest first, before waiting for the next 03:00. A restaurant
+whose demo slept through three nights gets three reports, in date order, on the first
+request after it wakes up. Until then the days stay open and `unreported` shows what is
+waiting. The service is a convenience on top of manual closing, not a guarantee of
+closing on time.
 
 ## Design decisions
 
@@ -170,5 +208,9 @@ Simplified demo rules, not tax advice.
   it arrived late.
 - **Z report snapshots carry `schema_version`** (currently 1) as their first field, so
   stored reports stay readable if the shape changes later.
+- **Automatic close catches up instead of trusting the timer.** A sleeping host misses
+  timers, so the service works out from the database what is overdue, both at startup and
+  at each nightly run. Time comes only from the injected `TimeProvider`, which lets tests
+  run whole nights and both DST changes with a fake clock.
 - **Migrations never run at application startup.** Apply them explicitly with
   `dotnet-ef database update`; CI fails if the model has changes without a migration.

@@ -41,6 +41,22 @@ public sealed class StartupConfigurationTests
         Assert.Contains("Vat:", validation.Message);
     }
 
+    [Theory]
+    [InlineData("Closing:AutoCloseLocalTime", "3:00")]
+    [InlineData("Closing:AutoCloseLocalTime", "25:00")]
+    [InlineData("Closing:AutoCloseLocalTime", "")]
+    [InlineData("Closing:AutoCloseEnabled", "")]
+    public void App_does_not_start_with_an_invalid_closing_schedule(string key, string value)
+    {
+        using var factory = new ApiFactory(UnusedConnectionString, ApiFactory.ValidSecret, new Dictionary<string, string?> { [key] = value });
+
+        var exception = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+
+        var validation = FindInChain<OptionsValidationException>(exception);
+        Assert.NotNull(validation);
+        Assert.Contains("Closing:", validation.Message);
+    }
+
     [Fact]
     public async Task App_starts_with_a_32_character_webhook_secret()
     {

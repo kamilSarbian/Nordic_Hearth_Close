@@ -1,16 +1,22 @@
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace NordicHearthClose.Tests.Infrastructure;
 
-/// <summary>Hosts the real API in memory with explicit configuration overrides.</summary>
+/// <summary>
+/// Hosts the real API in memory with explicit configuration overrides. The automatic close
+/// service is disabled unless a test sets Closing:AutoCloseEnabled=true.
+/// </summary>
 public sealed class ApiFactory(
     string connectionString,
     string? webhookSecret,
-    IReadOnlyDictionary<string, string?>? extraSettings = null) : WebApplicationFactory<Program>
+    IReadOnlyDictionary<string, string?>? extraSettings = null,
+    TimeProvider? timeProvider = null,
+    Action<IServiceCollection>? configureServices = null) : WebApplicationFactory<Program>
 {
     public const string ValidSecret = "test-secret-0123456789-abcdefghij-KLMNOP";
 
@@ -27,6 +33,7 @@ public sealed class ApiFactory(
                 ["ConnectionStrings:Default"] = connectionString,
                 // Added last, so it also overrides a WEBHOOK_SECRET set in the machine's environment.
                 ["WEBHOOK_SECRET"] = webhookSecret ?? string.Empty,
+                ["Closing:AutoCloseEnabled"] = "false",
             };
             foreach (var (key, value) in extraSettings ?? new Dictionary<string, string?>())
             {
@@ -36,5 +43,14 @@ public sealed class ApiFactory(
             configuration.AddInMemoryCollection(settings);
         });
         builder.ConfigureServices(services => services.AddSingleton<ILoggerProvider>(Logs));
+        builder.ConfigureTestServices(services =>
+        {
+            if (timeProvider is not null)
+            {
+                services.AddSingleton(timeProvider);
+            }
+
+            configureServices?.Invoke(services);
+        });
     }
 }

@@ -1,11 +1,31 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json.Serialization;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using NordicHearthClose.Api.Common;
+using NordicHearthClose.Api.Configuration;
+using NordicHearthClose.Api.Data;
+using NordicHearthClose.Api.Domain;
 
 namespace NordicHearthClose.Api.Closing;
 
 /// <summary>409 body for previous_day_not_closed, naming the earliest blocking date.</summary>
 public sealed record PreviousDayNotClosedError(string ErrorCode, string Message, DateOnly BusinessDate);
+
+public sealed record LastAutoClose(DateTimeOffset At, IReadOnlyList<DateOnly> BusinessDates);
+
+public sealed record UnreportedTransactions(
+    int Count,
+    long Gross,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] DateOnly? EarliestBusinessDate);
+
+/// <summary>GET /api/business-days/status. Null fields are written as null, not omitted.</summary>
+public sealed record BusinessDayStatus(
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] DateOnly? LastClosedBusinessDate,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] LastAutoClose? LastAutoClose,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] DateTimeOffset? NextAutoCloseAt,
+    UnreportedTransactions Unreported);
 
 /// <summary>409 body for day_before_last_close: closes only move forward.</summary>
 public sealed record DayBeforeLastCloseError(string ErrorCode, string Message, DateOnly LastClosedBusinessDate);
@@ -21,6 +41,11 @@ public static class BusinessDaysEndpoint
     public static IEndpointRouteBuilder MapBusinessDays(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/business-days").WithTags("Business days");
+
+        group.MapGet("/status", GetStatusAsync)
+            .WithName("GetBusinessDayStatus")
+            .WithSummary("Last closed day, last and next automatic close, and transactions not yet in any Z report.")
+            .Produces<BusinessDayStatus>();
 
         group.MapPost("/{date}/close", CloseAsync)
             .WithName("CloseBusinessDay")
@@ -49,7 +74,7 @@ public static class BusinessDaysEndpoint
 
     private static async Task<IResult> CloseAsync(
         string date,
-        BusinessDayCloser closer,
+        IBusinessDayCloser closer,
         HttpResponse response,
         CancellationToken cancellationToken)
     {
@@ -65,7 +90,7 @@ public static class BusinessDaysEndpoint
                 statusCode: StatusCodes.Status422UnprocessableEntity);
         }
 
-        var result = await closer.CloseAsync(businessDate, cancellationToken);
+        var result = await closer.CloseAsync(businessDate, ClosedBy.Manual, cancellationToken);
         switch (result.Status)
         {
             case CloseStatus.PreviousDayNotClosed:
@@ -90,7 +115,30 @@ public static class BusinessDaysEndpoint
         }
     }
 
-    private static async Task<IResult> GetAsync(string date, BusinessDayCloser closer, CancellationToken cancellationToken)
+    private static async Task<IResult> GetStatusAsync(
+        CloseDbContext db,
+        IOptions<ClosingOptions> options,
+        AutoCloseState state,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken)
+    {
+        var lastClosed = await db.BusinessDayCloses.MaxAsync(c => (DateOnly?)c.BusinessDate, cancellationToken);
+        var unreported = await db.SalesTransactions
+            .Where(t => t.ZReportNumber == null)
+            .GroupBy(_ => 1)
+            .Select(g => new UnreportedTransactions(g.Count(), g.Sum(t => t.TotalAmount), g.Min(t => (DateOnly?)t.BusinessDate)))
+            .SingleOrDefaultAsync(cancellationToken);
+
+        var enabled = options.Value.AutoCloseEnabled == true;
+        var lastRun = enabled ? state.LastRun : null;
+        return Results.Ok(new BusinessDayStatus(
+            lastClosed,
+            lastRun is null ? null : new LastAutoClose(lastRun.At, lastRun.BusinessDates),
+            enabled ? AutoCloseSchedule.NextRun(timeProvider.GetUtcNow(), options.Value.LocalTime, BusinessDate.Oslo) : null,
+            unreported ?? new UnreportedTransactions(0, 0, null)));
+    }
+
+    private static async Task<IResult> GetAsync(string date, IBusinessDayCloser closer, CancellationToken cancellationToken)
     {
         if (!TryParse(date, out var businessDate))
         {

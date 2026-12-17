@@ -36,6 +36,13 @@ builder.Services.AddOptions<VatOptions>()
         "Vat:DineInRateBps, Vat:TakeawayRateBps and Vat:StandardRateBps must be set to 0-10000; categories must not be blank.")
     .ValidateOnStart();
 
+builder.Services.AddOptions<ClosingOptions>()
+    .Bind(builder.Configuration.GetSection(ClosingOptions.SectionName))
+    .Validate(
+        ClosingOptions.IsValid,
+        "Closing:AutoCloseEnabled must be true or false and Closing:AutoCloseLocalTime must be HH:mm.")
+    .ValidateOnStart();
+
 builder.Services.AddDbContext<CloseDbContext>((services, options) =>
     options.UseNpgsql(services.GetRequiredService<IOptions<DatabaseOptions>>().Value.ConnectionString));
 
@@ -43,7 +50,9 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<WebhookSignatureVerifier>();
 builder.Services.AddSingleton<VatPolicy>();
 builder.Services.AddScoped<SalesTransactionRecorder>();
-builder.Services.AddScoped<BusinessDayCloser>();
+builder.Services.AddScoped<IBusinessDayCloser, BusinessDayCloser>();
+builder.Services.AddSingleton<AutoCloseState>();
+builder.Services.AddHostedService<AutoCloseService>();
 
 builder.Services.ConfigureHttpJsonOptions(options =>
 {

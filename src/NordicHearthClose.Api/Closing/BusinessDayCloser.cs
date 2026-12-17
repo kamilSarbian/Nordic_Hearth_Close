@@ -18,13 +18,28 @@ public enum CloseStatus
 /// </summary>
 public sealed record CloseResult(CloseStatus Status, string? Body, DateOnly? RelatedBusinessDate);
 
+/// <summary>Closing operations shared by the HTTP endpoint and the automatic close service.</summary>
+public interface IBusinessDayCloser
+{
+    DateOnly TodayInOslo();
+
+    Task<CloseResult> CloseAsync(DateOnly businessDate, string closedBy, CancellationToken cancellationToken);
+
+    Task<string?> GetAsync(DateOnly businessDate, CancellationToken cancellationToken);
+}
+
 /// <summary>Closes a business day once and returns the same immutable Z report on every later call.</summary>
-public sealed class BusinessDayCloser(CloseDbContext db, TimeProvider timeProvider)
+public sealed class BusinessDayCloser(CloseDbContext db, TimeProvider timeProvider) : IBusinessDayCloser
 {
     public DateOnly TodayInOslo() => BusinessDate.For(timeProvider.GetUtcNow());
 
-    public async Task<CloseResult> CloseAsync(DateOnly businessDate, CancellationToken cancellationToken)
+    public async Task<CloseResult> CloseAsync(DateOnly businessDate, string closedBy, CancellationToken cancellationToken)
     {
+        if (closedBy is not (ClosedBy.Manual or ClosedBy.Auto))
+        {
+            throw new ArgumentOutOfRangeException(nameof(closedBy), closedBy, "Must be 'manual' or 'auto'.");
+        }
+
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
         // Exclusive closing lock: no webhook insert and no other close runs until commit.
@@ -104,6 +119,7 @@ public sealed class BusinessDayCloser(CloseDbContext db, TimeProvider timeProvid
             BusinessDate = businessDate,
             ReportNumber = reportNumber,
             ClosedAt = report.ClosedAt,
+            ClosedBy = closedBy,
             TransactionCount = report.TransactionCount,
             GrossTotal = report.GrossTotal,
             ReportJson = reportJson,

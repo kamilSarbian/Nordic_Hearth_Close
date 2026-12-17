@@ -36,6 +36,12 @@ namespace NordicHearthClose.Api.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("closed_at");
 
+                    b.Property<string>("ClosedBy")
+                        .IsRequired()
+                        .HasMaxLength(6)
+                        .HasColumnType("character varying(6)")
+                        .HasColumnName("closed_by");
+
                     b.Property<long>("GrossTotal")
                         .HasColumnType("bigint")
                         .HasColumnName("gross_total");
@@ -65,6 +71,8 @@ namespace NordicHearthClose.Api.Data.Migrations
 
                     b.ToTable("business_day_closes", null, t =>
                         {
+                            t.HasCheckConstraint("ck_business_day_closes_closed_by", "closed_by IN ('manual', 'auto')");
+
                             t.HasCheckConstraint("ck_business_day_closes_gross_total_nonnegative", "gross_total >= 0");
 
                             t.HasCheckConstraint("ck_business_day_closes_report_number_positive", "report_number > 0");

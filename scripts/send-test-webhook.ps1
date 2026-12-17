@@ -12,6 +12,7 @@
     ./scripts/send-test-webhook.ps1
     ./scripts/send-test-webhook.ps1 -BaseUrl http://localhost:5014 -EventId 3f1c... # resend an event
     ./scripts/send-test-webhook.ps1 -OrderType dine_in
+    ./scripts/send-test-webhook.ps1 -SucceededAt (Get-Date).AddDays(-2) # a sale from an earlier day
 #>
 [CmdletBinding()]
 param(
@@ -19,7 +20,9 @@ param(
     [string] $EventId = [guid]::NewGuid().ToString(),
     [string] $PaymentId = [guid]::NewGuid().ToString(),
     [ValidateSet('takeaway', 'dine_in')]
-    [string] $OrderType = 'takeaway'
+    [string] $OrderType = 'takeaway',
+    # When the payment succeeded (default: now). The signature timestamp is always now.
+    [DateTimeOffset] $SucceededAt = [DateTimeOffset]::UtcNow
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,13 +35,13 @@ if ([string]::IsNullOrEmpty($secret) -or $secret.Length -lt 32) {
 # Same alphabet as Nordic Hearth public order numbers: ROA- + 12 characters.
 $alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
 $suffix = -join (1..12 | ForEach-Object { $alphabet[(Get-Random -Maximum $alphabet.Length)] })
-$succeededAt = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+$succeededAtText = $SucceededAt.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
 
 # Amounts are integers in øre: 2 x 109.00 NOK + 1 x 59.00 NOK = 277.00 NOK.
 $payload = [ordered]@{
     event_id    = $EventId
     event_type  = 'payment.succeeded'
-    occurred_at = $succeededAt
+    occurred_at = $succeededAtText
     order       = [ordered]@{
         public_order_number = "ROA-$suffix"
         order_type          = $OrderType
@@ -53,7 +56,7 @@ $payload = [ordered]@{
         payment_id   = $PaymentId
         provider     = 'demo'
         amount       = [long]27700
-        succeeded_at = $succeededAt
+        succeeded_at = $succeededAtText
     }
 }
 
@@ -78,7 +81,7 @@ $headers = @{ 'X-NH-Timestamp' = $timestamp; 'X-NH-Signature' = $signature }
 $uri = "$($BaseUrl.TrimEnd('/'))/webhooks/nordic-hearth/payments"
 
 Write-Host "POST $uri"
-Write-Host "event_id=$EventId payment_id=$PaymentId succeeded_at=$succeededAt"
+Write-Host "event_id=$EventId payment_id=$PaymentId succeeded_at=$succeededAtText"
 try {
     $response = Invoke-WebRequest -Uri $uri -Method Post -Headers $headers -Body $bodyBytes `
         -ContentType 'application/json' -UseBasicParsing

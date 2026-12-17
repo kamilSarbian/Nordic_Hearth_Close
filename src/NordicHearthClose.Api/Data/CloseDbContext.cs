@@ -110,6 +110,7 @@ public sealed class CloseDbContext(DbContextOptions<CloseDbContext> options) : D
                 table.HasCheckConstraint("ck_business_day_closes_report_number_positive", "report_number > 0");
                 table.HasCheckConstraint("ck_business_day_closes_transaction_count_nonnegative", "transaction_count >= 0");
                 table.HasCheckConstraint("ck_business_day_closes_gross_total_nonnegative", "gross_total >= 0");
+                table.HasCheckConstraint("ck_business_day_closes_closed_by", "closed_by IN ('manual', 'auto')");
             });
 
             entity.HasKey(c => c.Id).HasName("pk_business_day_closes");
@@ -117,6 +118,7 @@ public sealed class CloseDbContext(DbContextOptions<CloseDbContext> options) : D
             entity.Property(c => c.BusinessDate).HasColumnName("business_date");
             entity.Property(c => c.ReportNumber).HasColumnName("report_number");
             entity.Property(c => c.ClosedAt).HasColumnName("closed_at");
+            entity.Property(c => c.ClosedBy).HasColumnName("closed_by").HasMaxLength(6);
             entity.Property(c => c.TransactionCount).HasColumnName("transaction_count");
             entity.Property(c => c.GrossTotal).HasColumnName("gross_total");
             entity.Property(c => c.ReportJson).HasColumnName("report").HasColumnType("json");
