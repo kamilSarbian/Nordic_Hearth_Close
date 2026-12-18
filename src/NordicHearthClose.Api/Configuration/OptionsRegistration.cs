@@ -45,6 +45,13 @@ public static class OptionsRegistration
                 "Closing:AutoCloseLocalTime must be HH:mm (24-hour, e.g. 03:00).")
             .ValidateOnStart();
 
+        services.AddOptions<SafTOptions>()
+            .Bind(configuration.GetSection(SafTOptions.SectionName))
+            .Validate(
+                options => options.ArticleGroupCodes.Values.All(SafTOptions.IsArticleGroupCode),
+                "SafT:ArticleGroupCodes values must be codes from the official list (04001-04021 or 04999).")
+            .ValidateOnStart();
+
         return services;
     }
 

@@ -47,6 +47,9 @@ Invoke-RestMethod "http://localhost:5014/api/business-days/$date/z-report" | Con
 
 # 8. Closing status: last close, last and next automatic close, unreported transactions
 Invoke-RestMethod "http://localhost:5014/api/business-days/status" | ConvertTo-Json -Depth 4
+
+# 9. Download the closed day as SAF-T Cash Register XML (unsigned demo, not for submission)
+Invoke-WebRequest "http://localhost:5014/api/saf-t/cash-register?from=$date&to=$date" -UseBasicParsing -OutFile "$env:TEMP\saf-t-demo.xml"
 ```
 
 `send-test-webhook.ps1 -OrderType dine_in` sends a dine-in order instead of takeaway.
@@ -67,6 +70,9 @@ database connection).
 dotnet build
 dotnet test   # needs Docker: Testcontainers starts postgres:17-alpine
 ```
+
+The SAF-T schema tests download the official XSD once (see "SAF-T export") and cache it under
+`bin/`. Without network access and without a cached copy they fail with a message saying so.
 
 ## Webhook contract (summary)
 
@@ -187,6 +193,84 @@ request after it wakes up. Until then the days stay open and `unreported` shows 
 waiting. The service is a convenience on top of manual closing, not a guarantee of
 closing on time.
 
+## SAF-T export
+
+`GET /api/saf-t/cash-register?from=YYYY-MM-DD&to=YYYY-MM-DD` downloads closed days in the
+Norwegian SAF-T Cash Register 1.00 format. The tests validate the generated files against the
+official XSD.
+
+**This is a demo file, not a filing.** It must not be submitted to any authority.
+
+- Nothing is signed. `signature` is empty and `keyVersion` is `DEMO-UNSIGNED` on every
+  transaction. The XSD requires both elements but accepts an empty signature. A real
+  file carries signatures; no signature chain is generated here, so nothing looks signed.
+- `headerComment` says so in the file: "Unsigned portfolio demo. Fictitious company. Not a
+  cash register system. Not for submission."
+- The company (`999999999`, "Nordic Hearth (DEMO, fictitious)"), its address and the register
+  `NHC-DEMO-1` are fictitious. These constants live in one class, `SafTDemoProfile`, and
+  cannot be changed by configuration.
+- Passing the XSD only means the structure is right. It is not an approval.
+
+**What a file contains**
+
+- The Z reports whose `business_date` is in the range, and exactly the transactions with
+  their `z_report_number`. A late transaction is therefore in the file once, with the report
+  that included it, and its `transDate` can be earlier than `startDate`. Sales not yet in a
+  Z report are not exported.
+- `400` for a malformed date, `from` after `to`, or more than 31 days (both ends count);
+  `422 no_closed_days_in_range` when no day in the range is closed.
+- Before writing, every report is recomputed from its transactions and compared with the
+  stored snapshot. Any difference, or a code that cannot be mapped, gives
+  `500 export_inconsistent` and no file; the log has the details.
+
+**Codes**
+
+| Data | Code in the file | Official code |
+|---|---|---|
+| VAT 15 % | `vatCode` 15 | standard VAT code 31 |
+| VAT 25 % | `vatCode` 25 | standard VAT code 3 |
+| Starters, Main Courses, Burgers, Desserts | `AG-<category>` | 04006 Food |
+| Drinks | `AG-Drinks` | 04011 Soft drinks/Mineral water |
+| Any other category | `AG-<category>` | 04999 Other |
+| Sale line | `SAL` | none published |
+| Sale | `CASHSAL` | 11001 Cash sale |
+| Provider `demo` | `DEMO` | 12999 Other |
+| Provider `stripe_test` | `STRIPETEST` | 12003 Credit card |
+| Z report | `ZREP` | 13009 Z report |
+
+Category codes come from `SafT:ArticleGroupCodes` in `appsettings.json`. Categories whose
+ID would not fit in 35 characters get a hash instead of the name; the name stays in `basicDesc`.
+
+The XSD declares keys and references for these codes, but its selectors leave out the
+namespace and match nothing, so a file with an undefined code still validates.
+`SafTCodeValidator` checks them instead, on every export and in the tests.
+
+**Interpretations.** The format documentation is not in the schema repository, so these are
+readings of the XSD and the official example file, not confirmed rules:
+
+- `reportGrandTotalSales` is the accumulated gross of all Z reports up to and including this
+  one, also those before the range. There are no returns, so `reportGrandTotalReturn` is 0.00
+  and `reportGrandTotalSalesNet` equals sales.
+- `reportReceiptNum` is 0: this service prints no receipts.
+- `artGroupNum` and `paymentNum` count transactions, not pieces or lines.
+- `cashSaleAmnt` per VAT rate is the amount without VAT. Article group and payment amounts
+  include VAT, and so does the unit price `ppu`.
+- Counters for functions that do not exist here (cash drawer, copies, returns, discounts,
+  voids, training) are 0. Breakdowns that need at least one row get a "None" row with zeros.
+  A Z report without sales gets zero rows, with the article group `NOSALES`.
+- `nr` and `transID` are both the public order number, and `desc` names the Z report, because
+  the format has no field for that link.
+- `fiscalYear` is the year of `from`. Dates and times are Europe/Oslo wall clock.
+- The file name follows the official example: `SAF-T Cash Register_<company>_<yyyyMMddHHmmss>.xml`.
+
+**Schema source.** The XSD is not in this repository, because
+[Skatteetaten/saf-t](https://github.com/Skatteetaten/saf-t) has no license that allows
+copying it. The tests download it from a pinned commit and accept only this exact file:
+
+- `Norwegian_SAF-T_Cash_Register_Schema_v_1.00.xsd`
+- commit `24088a0ce3d9359c4117aed5eefbdc590bec07d9`
+- SHA-256 `b89e2f153d4b1665de02923f6cd4b757cf681a3c77b5427f386328ead7893837`
+
 ## Design decisions
 
 - **Idempotency is decided by PostgreSQL.** `INSERT ... ON CONFLICT DO NOTHING` against the
@@ -212,5 +296,7 @@ closing on time.
   timers, so the service works out from the database what is overdue, both at startup and
   at each nightly run. Time comes only from the injected `TimeProvider`, which lets tests
   run whole nights and both DST changes with a fake clock.
+- **SAF-T export refuses rather than guesses.** A report that disagrees with its transactions,
+  or a code without a mapping, stops the export; there is no partial or best-effort file.
 - **Migrations never run at application startup.** Apply them explicitly with
   `dotnet-ef database update`; CI fails if the model has changes without a migration.

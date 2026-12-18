@@ -6,13 +6,15 @@ using NordicHearthClose.Api.Closing;
 using NordicHearthClose.Api.Configuration;
 using NordicHearthClose.Api.Data;
 using NordicHearthClose.Api.Domain;
+using NordicHearthClose.Api.SafT;
 using NordicHearthClose.Api.Transactions;
 using NordicHearthClose.Api.Webhooks;
 
 var builder = WebApplication.CreateBuilder(args);
 
 // All options are validated when the host starts: an invalid WEBHOOK_SECRET, connection
-// string, VAT rule or closing schedule stops the application before it serves anything.
+// string, VAT rule, closing schedule or SAF-T mapping stops the application before it
+// serves anything.
 builder.Services.AddCloseOptions(builder.Configuration);
 
 builder.Services.AddDbContext<CloseDbContext>((services, options) =>
@@ -23,6 +25,7 @@ builder.Services.AddSingleton<WebhookSignatureVerifier>();
 builder.Services.AddSingleton<VatPolicy>();
 builder.Services.AddScoped<SalesTransactionRecorder>();
 builder.Services.AddScoped<IBusinessDayCloser, BusinessDayCloser>();
+builder.Services.AddScoped<SafTExporter>();
 builder.Services.AddSingleton<AutoCloseState>();
 builder.Services.AddHostedService<AutoCloseService>();
 
@@ -48,6 +51,7 @@ app.MapHealthChecks("/health");
 app.MapPaymentWebhook();
 app.MapTransactions();
 app.MapBusinessDays();
+app.MapSafT();
 
 app.Run();
 

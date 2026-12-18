@@ -79,6 +79,14 @@ public sealed class StartupConfigurationTests
     }
 
     [Fact]
+    public async Task App_does_not_start_with_an_unknown_saf_t_article_group_code()
+    {
+        var exception = await StartAndExpectValidationFailure<SafTOptions>("SafT:ArticleGroupCodes:Burgers", "4006");
+
+        Assert.StartsWith("SafT:ArticleGroupCodes values must be", Assert.Single(exception.Failures), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task App_starts_with_a_32_character_webhook_secret_and_validates_its_options()
     {
         await using var factory = new ApiFactory(UnusedConnectionString, new string('s', 32));
@@ -92,6 +100,7 @@ public sealed class StartupConfigurationTests
         Assert.NotEmpty(factory.Services.GetServices<IValidateOptions<DatabaseOptions>>());
         Assert.NotEmpty(factory.Services.GetServices<IValidateOptions<VatOptions>>());
         Assert.NotEmpty(factory.Services.GetServices<IValidateOptions<ClosingOptions>>());
+        Assert.NotEmpty(factory.Services.GetServices<IValidateOptions<SafTOptions>>());
     }
 
     private static async Task<OptionsValidationException> StartAndExpectValidationFailure<TOptions>(string key, string? value)
