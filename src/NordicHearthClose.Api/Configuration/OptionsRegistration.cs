@@ -52,6 +52,16 @@ public static class OptionsRegistration
                 "SafT:ArticleGroupCodes values must be codes from the official list (04001-04021 or 04999).")
             .ValidateOnStart();
 
+        services.AddOptions<ApiOptions>()
+            .Bind(configuration.GetSection(ApiOptions.SectionName))
+            .Validate(
+                options => options.PublicCloseEndpointEnabled is not null,
+                "Api:PublicCloseEndpointEnabled must be true or false.")
+            .Validate(
+                options => options.CorsOrigins.TrueForAll(ApiOptions.IsOrigin),
+                "Api:CorsOrigins must contain only exact http(s) origins, e.g. https://www.example.com.")
+            .ValidateOnStart();
+
         return services;
     }
 

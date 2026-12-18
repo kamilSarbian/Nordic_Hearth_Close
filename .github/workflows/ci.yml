@@ -33,7 +33,7 @@ jobs:
 
       # Testcontainers starts postgres:17-alpine on the runner's Docker daemon.
       - name: Test
-        run: dotnet test --configuration Release --no-build --logger "trx;LogFileName=test-results.trx" --results-directory TestResults
+        run: dotnet test --configuration Release --no-build --filter "Category!=Container" --logger "trx;LogFileName=test-results.trx" --results-directory TestResults
 
       - name: Upload test results
         if: always()
@@ -41,3 +41,22 @@ jobs:
         with:
           name: test-results
           path: TestResults
+
+  # Builds the production image and runs it against PostgreSQL with the docs/neon roles.
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.x
+
+      - name: Build the image
+        run: |
+          docker build --tag nordic-hearth-close:test .
+          docker image inspect nordic-hearth-close:test --format 'Image size: {{.Size}} bytes'
+
+      - name: Test the container
+        run: dotnet test --configuration Release --filter "Category=Container"

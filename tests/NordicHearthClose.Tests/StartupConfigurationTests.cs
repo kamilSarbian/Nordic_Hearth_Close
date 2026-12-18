@@ -31,6 +31,7 @@ public sealed class StartupConfigurationTests
         ["Vat:StandardRateBps"] = "2500",
         ["Closing:AutoCloseEnabled"] = "false",
         ["Closing:AutoCloseLocalTime"] = "03:00",
+        ["Api:PublicCloseEndpointEnabled"] = "true",
     };
 
     [Fact]
@@ -87,6 +88,26 @@ public sealed class StartupConfigurationTests
     }
 
     [Fact]
+    public async Task App_does_not_start_without_the_close_endpoint_switch()
+    {
+        var exception = await StartAndExpectValidationFailure<ApiOptions>("Api:PublicCloseEndpointEnabled", "");
+
+        Assert.Equal(["Api:PublicCloseEndpointEnabled must be true or false."], exception.Failures);
+    }
+
+    [Theory]
+    [InlineData("*")]
+    [InlineData("https://*.example.com")]
+    [InlineData("https://www.example.com/")]
+    [InlineData("www.example.com")]
+    public async Task App_does_not_start_with_an_inexact_cors_origin(string origin)
+    {
+        var exception = await StartAndExpectValidationFailure<ApiOptions>("Api:CorsOrigins:0", origin);
+
+        Assert.StartsWith("Api:CorsOrigins must contain only", Assert.Single(exception.Failures), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task App_starts_with_a_32_character_webhook_secret_and_validates_its_options()
     {
         await using var factory = new ApiFactory(UnusedConnectionString, new string('s', 32));
@@ -101,6 +122,7 @@ public sealed class StartupConfigurationTests
         Assert.NotEmpty(factory.Services.GetServices<IValidateOptions<VatOptions>>());
         Assert.NotEmpty(factory.Services.GetServices<IValidateOptions<ClosingOptions>>());
         Assert.NotEmpty(factory.Services.GetServices<IValidateOptions<SafTOptions>>());
+        Assert.NotEmpty(factory.Services.GetServices<IValidateOptions<ApiOptions>>());
     }
 
     private static async Task<OptionsValidationException> StartAndExpectValidationFailure<TOptions>(string key, string? value)

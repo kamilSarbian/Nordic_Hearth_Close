@@ -1,0 +1,29 @@
+# Render Blueprint for the public portfolio demo API. Manual steps: README, "Deployment".
+previews:
+  generation: "off"
+
+services:
+  - type: web
+    name: nordic-hearth-close
+    runtime: docker
+    repo: https://github.com/kamilSarbian/Nordic_Hearth_Close
+    branch: main
+    region: frankfurt
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # Migrations run by hand before a deploy, so deploys are started by hand too.
+    autoDeployTrigger: "off"
+    # Does not touch the database, so health checks never keep Neon awake.
+    healthCheckPath: /health/live
+    domains:
+      - close.kamilsarbian.dev
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      # Pooled Neon address, role nhc_runtime, Npgsql format. Entered in the Render dashboard.
+      - key: ConnectionStrings__Default
+        sync: false
+      # Render generates a base64-encoded 256-bit value: 44 characters, the API needs at least 32.
+      - key: WEBHOOK_SECRET
+        generateValue: true

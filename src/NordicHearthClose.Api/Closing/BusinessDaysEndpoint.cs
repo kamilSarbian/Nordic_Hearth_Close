@@ -38,7 +38,9 @@ public static class BusinessDaysEndpoint
     public const string PreviousDayNotClosed = "previous_day_not_closed";
     public const string DayBeforeLastClose = "day_before_last_close";
 
-    public static IEndpointRouteBuilder MapBusinessDays(this IEndpointRouteBuilder app)
+    /// <param name="app">The route builder.</param>
+    /// <param name="closeEndpointEnabled">False leaves the close route out: it answers 404 and is not in the OpenAPI document.</param>
+    public static IEndpointRouteBuilder MapBusinessDays(this IEndpointRouteBuilder app, bool closeEndpointEnabled)
     {
         var group = app.MapGroup("/api/business-days").WithTags("Business days");
 
@@ -47,20 +49,23 @@ public static class BusinessDaysEndpoint
             .WithSummary("Last closed day, last and next automatic close, and transactions not yet in any Z report.")
             .Produces<BusinessDayStatus>();
 
-        group.MapPost("/{date}/close", CloseAsync)
-            .WithName("CloseBusinessDay")
-            .WithSummary("Close one Europe/Oslo business day (YYYY-MM-DD) and return its immutable Z report.")
-            .WithDescription(
-                "201 on the first close; 200 with the byte-identical report on every later call. "
-                + "The report also includes late transactions from already closed earlier days. "
-                + "Closes only move forward: 409 day_before_last_close for an open day on or before the last "
-                + "closed day, 409 previous_day_not_closed when a day in between has unreported transactions.")
-            .Produces<ZReportEnvelope>(StatusCodes.Status201Created)
-            .Produces<ZReportEnvelope>()
-            .Produces<ApiError>(StatusCodes.Status400BadRequest)
-            .Produces<PreviousDayNotClosedError>(StatusCodes.Status409Conflict)
-            .Produces<DayBeforeLastCloseError>(StatusCodes.Status409Conflict)
-            .Produces<ApiError>(StatusCodes.Status422UnprocessableEntity);
+        if (closeEndpointEnabled)
+        {
+            group.MapPost("/{date}/close", CloseAsync)
+                .WithName("CloseBusinessDay")
+                .WithSummary("Close one Europe/Oslo business day (YYYY-MM-DD) and return its immutable Z report.")
+                .WithDescription(
+                    "201 on the first close; 200 with the byte-identical report on every later call. "
+                    + "The report also includes late transactions from already closed earlier days. "
+                    + "Closes only move forward: 409 day_before_last_close for an open day on or before the last "
+                    + "closed day, 409 previous_day_not_closed when a day in between has unreported transactions.")
+                .Produces<ZReportEnvelope>(StatusCodes.Status201Created)
+                .Produces<ZReportEnvelope>()
+                .Produces<ApiError>(StatusCodes.Status400BadRequest)
+                .Produces<PreviousDayNotClosedError>(StatusCodes.Status409Conflict)
+                .Produces<DayBeforeLastCloseError>(StatusCodes.Status409Conflict)
+                .Produces<ApiError>(StatusCodes.Status422UnprocessableEntity);
+        }
 
         group.MapGet("/{date}/z-report", GetAsync)
             .WithName("GetZReport")

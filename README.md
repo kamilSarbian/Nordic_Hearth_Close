@@ -69,6 +69,7 @@ database connection).
 ```powershell
 dotnet build
 dotnet test   # needs Docker: Testcontainers starts postgres:17-alpine
+dotnet test --filter "Category!=Container"   # without building and running the Docker image
 ```
 
 The SAF-T schema tests download the official XSD once (see "SAF-T export") and cache it under
@@ -161,7 +162,8 @@ Simplified demo rules, not tax advice.
   next close). The exclusive hold also serializes report numbering.
 - `closed_by` (`manual` or `auto`) records who closed the day. It is a column next to the
   report, not part of the snapshot, so a report reads the same however it was closed.
-- Closing has no authentication yet (planned for the demo stage).
+- Closing has no authentication, so the endpoint can be switched off with
+  `Api:PublicCloseEndpointEnabled`; it is off in Production (see "Deployment").
 
 ## Automatic close
 
@@ -278,6 +280,106 @@ copying it. The tests download it from a pinned commit and accept only this exac
 - commit `24088a0ce3d9359c4117aed5eefbdc590bec07d9`
 - SHA-256 `b89e2f153d4b1665de02923f6cd4b757cf681a3c77b5427f386328ead7893837`
 
+## Deployment
+
+The API runs as a Docker web service on Render, the database on Neon. The repository holds
+everything except the secrets and the steps below, which are done by hand.
+
+| File | Purpose |
+|---|---|
+| `Dockerfile` | .NET 10 image, non-root, listens on `PORT` (Render's default is 10000) |
+| `render.yaml` | Render Blueprint: service, domain, environment variables |
+| `docs/neon/roles.sql` | Creates `nhc_migrator` (owns the schema) and `nhc_runtime` (the API) |
+| `docs/neon/runtime-grants.sql` | Table privileges of `nhc_runtime` |
+| `.github/workflows/migrate-neon.yml` | Applies migrations to Neon, started by hand |
+
+### First deployment
+
+Do the steps in this order. `<...>` marks values that belong only in Neon, GitHub or Render,
+never in this repository.
+
+1. **Neon, database.** In the project `nordic-hearth-close` (Frankfurt, branch `production`),
+   make sure the database `nordic_hearth_close` exists and is owned by `neondb_owner`.
+2. **Neon, roles.** Generate two different passwords (`openssl rand -hex 32`). Open the SQL
+   Editor, select branch `production` and database `nordic_hearth_close`, paste
+   `docs/neon/roles.sql`, replace both password placeholders and run it once. If the editor
+   keeps a history, delete this entry, because it contains the passwords.
+3. **GitHub, secret.** In the repository settings create the environment `production-neon`,
+   allow only the branch `main` to deploy to it, and add the secret
+   `NEON_MIGRATION_CONNECTION_STRING` with the **direct** address (host without `-pooler`):
+
+   ```text
+   Host=<endpoint>.<region>.aws.neon.tech;Database=nordic_hearth_close;Username=nhc_migrator;Password=<nhc_migrator password>;SSL Mode=VerifyFull;Channel Binding=Require
+   ```
+
+4. **GitHub, migrations.** Run the workflow "Migrate Neon production database" from `main` with
+   the full SHA of the current `main` commit and the phrase `MIGRATE_NEON_PRODUCTION`. It stops
+   unless the SHA is current and both CI jobs passed for it.
+5. **Neon, privileges.** In the same SQL Editor and database, run `docs/neon/runtime-grants.sql`.
+6. **Render, Blueprint.** Create a Blueprint from this repository. When Render asks for
+   `ConnectionStrings__Default`, enter the **pooled** address (host with `-pooler`):
+
+   ```text
+   Host=<endpoint>-pooler.<region>.aws.neon.tech;Database=nordic_hearth_close;Username=nhc_runtime;Password=<nhc_runtime password>;SSL Mode=VerifyFull;Channel Binding=Require;No Reset On Close=true;GSS Encryption Mode=Disable
+   ```
+
+   Render generates `WEBHOOK_SECRET` itself. Wait for the deploy, then open
+   `https://<service>.onrender.com/health/live` and `/health`; both must answer `200`.
+7. **DNS, CNAME.** At the DNS provider of `kamilsarbian.dev`, add a CNAME record `close` that
+   points to the service's `<service>.onrender.com` host, shown in the Render dashboard.
+8. **DNS, AAAA.** Remove any AAAA record for `close.kamilsarbian.dev`; Render uses IPv4 only.
+9. **Render, domain.** The Blueprint already lists `close.kamilsarbian.dev`. Verify it under the
+   service's custom domains, wait for the certificate and open
+   `https://close.kamilsarbian.dev/health`.
+
+### Later deployments
+
+Deploys are manual (`autoDeployTrigger: off`). If a release contains migrations, run step 4
+first, then step 5 if a migration added a table or a column the API updates, then deploy in
+the Render dashboard. Migrations must therefore work with the version that is still running.
+
+### How it behaves
+
+- **Missing migrations stop the start.** In Production the API reads `__EFMigrationsHistory`
+  before anything else. If a migration is missing, or the history cannot be read, it logs an
+  error that names the problem and exits. It never applies migrations itself.
+- **Two health endpoints.** `/health/live` only shows that the process answers; Render polls it,
+  so health checks do not keep Neon awake. `/health` also checks the database.
+- **No public close.** `Api:PublicCloseEndpointEnabled` is `false` in Production, so
+  `POST /api/business-days/{date}/close` answers `404` and is not in the OpenAPI document. Days
+  are closed by the automatic close.
+- **CORS.** Browsers may call the API with GET and POST from `https://www.kamilsarbian.dev`
+  only (`Api:CorsOrigins`). Development also allows `http://localhost:5173` and `:5174`. CORS
+  protects browsers, not the API: other clients can still call every public endpoint.
+
+### Connection string and the Neon pooler
+
+Neon's pooled address is PgBouncer in transaction mode: a server connection belongs to a client
+only during a transaction.
+
+| Parameter | Why |
+|---|---|
+| `No Reset On Close=true` | Required by Npgsql behind a transaction-mode pooler. Otherwise Npgsql sends `DISCARD ALL` when it reuses a connection |
+| `SSL Mode=VerifyFull` | Encrypts and checks the certificate and host name. Neon's certificates are publicly trusted, so no certificate file is needed |
+| `Channel Binding=Require` | Ties the password login to this TLS connection |
+| `GSS Encryption Mode=Disable` | Optional. Npgsql 10 tries Kerberos encryption first, which Neon does not need and the image has no library for; without this setting the log shows a harmless `libgssapi_krb5` message |
+
+Npgsql does not accept the `postgresql://` URL that Neon displays. Migrations use the direct
+address, as Neon recommends.
+
+The code is safe in transaction mode because it keeps nothing on a connection between
+transactions. Its only advisory locks are `pg_advisory_xact_lock` (`BusinessDayCloser`) and
+`pg_advisory_xact_lock_shared` (`SalesTransactionRecorder`), which end with their transaction.
+There are no session-level locks, `SET`, `LISTEN` or temporary tables.
+
+### Database roles
+
+`nhc_runtime` can read and insert, and update a single column: `z_report_number`, assigned at
+close. It cannot change or delete a sale or a Z report, truncate a table or change the schema.
+`NeonRolesTests` runs both scripts as a non-superuser owner, like on Neon, and then records,
+closes and exports as `nhc_runtime`. It also fails if a new table is missing from
+`runtime-grants.sql`.
+
 ## Design decisions
 
 - **Idempotency is decided by PostgreSQL.** `INSERT ... ON CONFLICT DO NOTHING` against the
@@ -307,3 +409,4 @@ copying it. The tests download it from a pinned commit and accept only this exac
   or a code without a mapping, stops the export; there is no partial or best-effort file.
 - **Migrations never run at application startup.** Apply them explicitly with
   `dotnet-ef database update`; CI fails if the model has changes without a migration.
+  In Production the API refuses to start while one is missing.

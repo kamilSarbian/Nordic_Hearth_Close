@@ -1,0 +1,99 @@
+name: Migrate Neon production database
+
+# Manual only. Applies the EF Core migrations of the current main commit as nhc_migrator.
+# Setup and order of steps: README, "Deployment".
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full SHA of the current main commit
+        required: true
+        type: string
+      confirmation:
+        description: Type MIGRATE_NEON_PRODUCTION to confirm
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  checks: read
+
+concurrency:
+  group: migrate-neon-production
+  cancel-in-progress: false
+
+jobs:
+  # No environment here, so nothing in this job can read the database secret.
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the confirmation, the current main commit and green CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          stop() { echo "::error::$1"; exit 1; }
+
+          [[ "$GITHUB_REF" == "refs/heads/main" ]] || stop "Run this workflow from main."
+          [[ "$CONFIRMATION" == "MIGRATE_NEON_PRODUCTION" ]] || stop "Wrong confirmation phrase."
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || stop "sha must be a full lowercase commit SHA."
+
+          main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          [[ "$SHA" == "$main_sha" ]] || stop "sha is not the current main commit."
+
+          for check in build-and-test container; do
+            conclusion="$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs" \
+              --field check_name="$check" --field filter=latest \
+              --jq '[.check_runs[] | select(.app.slug == "github-actions") | .conclusion // .status] | unique | join(",")')"
+            [[ "$conclusion" == "success" ]] || stop "CI job '$check' is '${conclusion:-missing}' for this commit, not success."
+          done
+
+  migrate:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production-neon
+    steps:
+      # Pinned to commits, because this job can read the database secret.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.x
+
+      - name: Build
+        run: |
+          dotnet tool restore
+          dotnet build src/NordicHearthClose.Api --configuration Release
+
+      # The job may have waited for an approval, so main is compared once more.
+      - name: Require that main has not moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$SHA" != "$main_sha" ]]; then
+            echo "::error::main has moved; start again with the new commit."
+            exit 1
+          fi
+
+      # The connection string is only ever an environment variable: never an argument, never printed.
+      - name: Apply migrations
+        env:
+          ConnectionStrings__Default: ${{ secrets.NEON_MIGRATION_CONNECTION_STRING }}
+        run: |
+          set -euo pipefail
+          case "$ConnectionStrings__Default" in
+            "") echo "::error::Secret NEON_MIGRATION_CONNECTION_STRING is empty."; exit 1 ;;
+            *-pooler.*) echo "::error::Use the direct Neon host, without -pooler."; exit 1 ;;
+            *://*) echo "::error::Use the Npgsql format (Host=...;Database=...), not a URL."; exit 1 ;;
+          esac
+          dotnet tool run dotnet-ef database update -p src/NordicHearthClose.Api -s src/NordicHearthClose.Api --configuration Release --no-build
