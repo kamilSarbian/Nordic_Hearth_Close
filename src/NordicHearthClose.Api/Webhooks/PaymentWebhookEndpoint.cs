@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text.Json;
 using NordicHearthClose.Api.Common;
 
 namespace NordicHearthClose.Api.Webhooks;
@@ -40,80 +38,24 @@ public static class PaymentWebhookEndpoint
 
     private static async Task<IResult> HandleAsync(
         HttpRequest request,
-        WebhookSignatureVerifier verifier,
-        SalesTransactionRecorder recorder,
-        ILoggerFactory loggerFactory,
+        PaymentWebhookProcessor processor,
         CancellationToken cancellationToken)
     {
-        var logger = loggerFactory.CreateLogger(typeof(PaymentWebhookEndpoint));
-
         var body = await ReadBodyAsync(request, cancellationToken);
         if (body is null)
         {
-            return Error(StatusCodes.Status413PayloadTooLarge, WebhookErrorCodes.PayloadTooLarge, $"Body exceeds {MaxBodyBytes} bytes.");
+            return Results.Json(
+                new ApiError(WebhookErrorCodes.PayloadTooLarge, $"Body exceeds {MaxBodyBytes} bytes."),
+                statusCode: StatusCodes.Status413PayloadTooLarge);
         }
 
-        var signatureCheck = verifier.Verify(
+        var result = await processor.ProcessAsync(
             SingleHeader(request, WebhookSignatureVerifier.TimestampHeader),
             SingleHeader(request, WebhookSignatureVerifier.SignatureHeader),
-            body);
-        if (signatureCheck != SignatureCheck.Valid)
-        {
-            // The reason is for operators only; callers always see the same 401.
-            // Never log the secret, the signature header or the body.
-            logger.LogWarning("Rejected webhook signature: {SignatureFailureReason}", signatureCheck);
-            return Error(StatusCodes.Status401Unauthorized, WebhookErrorCodes.InvalidSignature, "Signature verification failed.");
-        }
-
-        PaymentWebhookPayload? payload;
-        try
-        {
-            payload = JsonSerializer.Deserialize<PaymentWebhookPayload>(body, WebhookJson.Options);
-        }
-        catch (JsonException)
-        {
-            payload = null;
-        }
-
-        if (payload is null)
-        {
-            return Error(StatusCodes.Status400BadRequest, WebhookErrorCodes.MalformedJson, "Body must be a JSON object matching the contract.");
-        }
-
-        var (paymentEvent, validationError) = PaymentWebhookValidator.Validate(payload);
-        if (paymentEvent is null)
-        {
-            logger.LogInformation("Webhook failed validation: {ErrorCode}", validationError!.ErrorCode);
-            return Results.Json(validationError, statusCode: StatusCodes.Status422UnprocessableEntity);
-        }
-
-        var payloadSha256 = Convert.ToHexStringLower(SHA256.HashData(body));
-        var result = await recorder.RecordAsync(paymentEvent, payloadSha256, cancellationToken);
-        switch (result.Status)
-        {
-            case RecordStatus.Created:
-                logger.LogInformation(
-                    "Recorded sales transaction {TransactionId} for event {EventId}",
-                    result.TransactionId,
-                    paymentEvent.EventId);
-                return Results.Json(
-                    new WebhookAcceptedResponse("recorded", result.TransactionId!.Value),
-                    statusCode: StatusCodes.Status201Created);
-            case RecordStatus.DuplicateEvent:
-                logger.LogInformation("Ignored duplicate event {EventId}", paymentEvent.EventId);
-                return Results.Json(new WebhookDuplicateResponse("duplicate_ignored"), statusCode: StatusCodes.Status200OK);
-            case RecordStatus.EventPayloadMismatch:
-                logger.LogWarning(
-                    "Event {EventId} was redelivered with a different payload; nothing stored",
-                    paymentEvent.EventId);
-                return Error(StatusCodes.Status409Conflict, WebhookErrorCodes.EventPayloadMismatch, "This event_id is already recorded with a different payload.");
-            default:
-                logger.LogWarning(
-                    "Event {EventId} reuses payment {PaymentId} that is already recorded",
-                    paymentEvent.EventId,
-                    paymentEvent.PaymentId);
-                return Error(StatusCodes.Status409Conflict, WebhookErrorCodes.PaymentAlreadyRecorded, "This payment_id is already recorded under another event_id.");
-        }
+            body,
+            capacity: null,
+            cancellationToken);
+        return Results.Json(result!.Body, statusCode: result.StatusCode); // Null only with a capacity.
     }
 
     private static string? SingleHeader(HttpRequest request, string name)
@@ -144,7 +86,4 @@ public static class PaymentWebhookEndpoint
 
         return buffer.ToArray();
     }
-
-    private static IResult Error(int statusCode, string code, string message) =>
-        Results.Json(new ApiError(code, message), statusCode: statusCode);
 }

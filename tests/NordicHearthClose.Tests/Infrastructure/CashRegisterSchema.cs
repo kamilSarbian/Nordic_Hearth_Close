@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Xml;
 using System.Xml.Linq;
 using System.Xml.Schema;
+using NordicHearthClose.Api.SafT;
 
 namespace NordicHearthClose.Tests.Infrastructure;
 
@@ -57,12 +58,6 @@ public sealed class PinnedDownload(HttpClient http, string url, string sha256, s
 /// <summary>The official Norwegian SAF-T Cash Register 1.00 schema, compiled for validation.</summary>
 public sealed class CashRegisterSchema : IAsyncLifetime
 {
-    public const string Url =
-        "https://raw.githubusercontent.com/Skatteetaten/saf-t/24088a0ce3d9359c4117aed5eefbdc590bec07d9/"
-        + "Norwegian_SAF-T_Cash_Register_Schema_v_1.00.xsd";
-
-    public const string Sha256 = "b89e2f153d4b1665de02923f6cd4b757cf681a3c77b5427f386328ead7893837";
-
     private readonly XmlSchemaSet _schemas = new() { XmlResolver = null };
 
     public async Task InitializeAsync()
@@ -70,7 +65,7 @@ public sealed class CashRegisterSchema : IAsyncLifetime
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         // Under bin/, which git ignores.
         var cache = Path.Combine(AppContext.BaseDirectory, "saf-t-xsd-cache");
-        var xsd = await new PinnedDownload(http, Url, Sha256, cache).GetAsync();
+        var xsd = await new PinnedDownload(http, XsdSource.Official.Url, XsdSource.Official.Sha256, cache).GetAsync();
 
         using var reader = XmlReader.Create(new MemoryStream(xsd), SafeSettings());
         _schemas.Add(null, reader);

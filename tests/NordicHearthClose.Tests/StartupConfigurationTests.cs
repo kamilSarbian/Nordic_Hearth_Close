@@ -32,6 +32,15 @@ public sealed class StartupConfigurationTests
         ["Closing:AutoCloseEnabled"] = "false",
         ["Closing:AutoCloseLocalTime"] = "03:00",
         ["Api:PublicCloseEndpointEnabled"] = "true",
+        ["Demo:Enabled"] = "false",
+        ["RateLimits:Demo:PerClient"] = "10",
+        ["RateLimits:Demo:Global"] = "60",
+        ["RateLimits:Close:PerClient"] = "3",
+        ["RateLimits:Close:Global"] = "10",
+        ["RateLimits:Export:PerClient"] = "5",
+        ["RateLimits:Export:Global"] = "20",
+        ["RateLimits:Read:PerClient"] = "60",
+        ["RateLimits:Read:Global"] = "300",
     };
 
     [Fact]
@@ -108,6 +117,24 @@ public sealed class StartupConfigurationTests
     }
 
     [Fact]
+    public async Task App_does_not_start_without_the_demo_switch()
+    {
+        var exception = await StartAndExpectValidationFailure<DemoOptions>("Demo:Enabled", "");
+
+        Assert.Equal(["Demo:Enabled must be true or false."], exception.Failures);
+    }
+
+    [Theory]
+    [InlineData("RateLimits:Demo:PerClient", "0")]
+    [InlineData("RateLimits:Read:Global", null)]
+    public async Task App_does_not_start_without_a_positive_request_limit(string key, string? value)
+    {
+        var exception = await StartAndExpectValidationFailure<RateLimitOptions>(key, value);
+
+        Assert.StartsWith("RateLimits: PerClient and Global must be positive", Assert.Single(exception.Failures), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task App_starts_with_a_32_character_webhook_secret_and_validates_its_options()
     {
         await using var factory = new ApiFactory(UnusedConnectionString, new string('s', 32));
@@ -123,6 +150,8 @@ public sealed class StartupConfigurationTests
         Assert.NotEmpty(factory.Services.GetServices<IValidateOptions<ClosingOptions>>());
         Assert.NotEmpty(factory.Services.GetServices<IValidateOptions<SafTOptions>>());
         Assert.NotEmpty(factory.Services.GetServices<IValidateOptions<ApiOptions>>());
+        Assert.NotEmpty(factory.Services.GetServices<IValidateOptions<DemoOptions>>());
+        Assert.NotEmpty(factory.Services.GetServices<IValidateOptions<RateLimitOptions>>());
     }
 
     private static async Task<OptionsValidationException> StartAndExpectValidationFailure<TOptions>(string key, string? value)

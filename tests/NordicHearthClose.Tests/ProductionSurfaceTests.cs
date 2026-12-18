@@ -42,12 +42,27 @@ public sealed class ProductionSurfaceTests(PostgresFixture postgres) : IAsyncLif
     }
 
     [Fact]
-    public void Production_settings_turn_the_automatic_close_on()
+    public void Production_settings_turn_the_automatic_close_and_the_demo_on_and_sql_logging_off()
     {
-        // Read from the file, because ApiFactory overrides this setting.
+        // Read from the file, because ApiFactory overrides the first two.
         using var settings = JsonDocument.Parse(RepositoryFiles.Read("src/NordicHearthClose.Api/appsettings.Production.json"));
 
         Assert.True(settings.RootElement.GetProperty("Closing").GetProperty("AutoCloseEnabled").GetBoolean());
+        Assert.True(settings.RootElement.GetProperty("Demo").GetProperty("Enabled").GetBoolean());
+        Assert.Equal(
+            "Warning",
+            settings.RootElement.GetProperty("Logging").GetProperty("LogLevel")
+                .GetProperty("Microsoft.EntityFrameworkCore.Database.Command").GetString());
+    }
+
+    [Fact]
+    public async Task Demo_endpoints_do_not_exist_when_the_demo_is_off()
+    {
+        await using var factory = Create("Production");
+        using var client = factory.CreateClient();
+
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/demo/status")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsync("/api/demo/send-order", content: null)).StatusCode);
     }
 
     [Fact]

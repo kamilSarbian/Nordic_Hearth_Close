@@ -12,4 +12,12 @@ public static class AdvisoryLocks
     public const int ClosingClass = 7_001;
 
     public const int ClosingObject = 0;
+
+    /// <summary>
+    /// Serializes the transaction count of demo inserts. Always taken after the shared closing
+    /// lock and never by a close or a reset, so the two locks cannot deadlock.
+    /// </summary>
+    public const int DemoCapacityClass = 7_002;
+
+    public const int DemoCapacityObject = 0;
 }

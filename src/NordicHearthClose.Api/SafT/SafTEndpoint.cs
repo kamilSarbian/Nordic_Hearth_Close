@@ -1,5 +1,6 @@
 using System.Globalization;
 using NordicHearthClose.Api.Common;
+using NordicHearthClose.Api.RateLimiting;
 
 namespace NordicHearthClose.Api.SafT;
 
@@ -18,6 +19,7 @@ public static class SafTEndpoint
         app.MapGet("/api/saf-t/cash-register", ExportAsync)
             .WithName("ExportSafTCashRegister")
             .WithTags("SAF-T")
+            .WithRateLimit(RateLimitGroup.Export)
             .WithSummary("Download closed days (Z report business dates, YYYY-MM-DD) as SAF-T Cash Register 1.00 XML.")
             .WithDescription(
                 "Unsigned portfolio demo of a fictitious company, not for submission. Contains the Z reports "

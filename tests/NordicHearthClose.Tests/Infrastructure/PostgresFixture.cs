@@ -42,7 +42,7 @@ public sealed class PostgresFixture : IAsyncLifetime
     public async Task ResetAsync()
     {
         await using var db = CreateDbContext();
-        await db.Database.ExecuteSqlRawAsync("TRUNCATE sales_transaction_lines, sales_transactions, business_day_closes");
+        await db.Database.ExecuteSqlRawAsync("TRUNCATE sales_transaction_lines, sales_transactions, business_day_closes, demo_instance");
     }
 }
 

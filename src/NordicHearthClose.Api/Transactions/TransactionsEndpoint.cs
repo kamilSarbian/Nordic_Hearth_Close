@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using NordicHearthClose.Api.Common;
 using NordicHearthClose.Api.Data;
+using NordicHearthClose.Api.RateLimiting;
 
 namespace NordicHearthClose.Api.Transactions;
 
@@ -42,6 +43,7 @@ public static class TransactionsEndpoint
         app.MapGet("/api/transactions", ListAsync)
             .WithName("ListTransactions")
             .WithTags("Transactions")
+            .WithRateLimit(RateLimitGroup.Read)
             .WithSummary("List recorded sales transactions for one Europe/Oslo business date (YYYY-MM-DD).")
             .Produces<TransactionListResponse>()
             .Produces<ApiError>(StatusCodes.Status400BadRequest);

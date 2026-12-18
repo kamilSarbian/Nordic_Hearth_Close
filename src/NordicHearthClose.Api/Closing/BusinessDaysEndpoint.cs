@@ -7,6 +7,7 @@ using NordicHearthClose.Api.Common;
 using NordicHearthClose.Api.Configuration;
 using NordicHearthClose.Api.Data;
 using NordicHearthClose.Api.Domain;
+using NordicHearthClose.Api.RateLimiting;
 
 namespace NordicHearthClose.Api.Closing;
 
@@ -46,6 +47,7 @@ public static class BusinessDaysEndpoint
 
         group.MapGet("/status", GetStatusAsync)
             .WithName("GetBusinessDayStatus")
+            .WithRateLimit(RateLimitGroup.Read)
             .WithSummary("Last closed day, last and next automatic close, and transactions not yet in any Z report.")
             .Produces<BusinessDayStatus>();
 
@@ -69,6 +71,7 @@ public static class BusinessDaysEndpoint
 
         group.MapGet("/{date}/z-report", GetAsync)
             .WithName("GetZReport")
+            .WithRateLimit(RateLimitGroup.Read)
             .WithSummary("Return the stored Z report of a closed day plus transactions pending for the next report.")
             .Produces<ZReportEnvelope>()
             .Produces<ApiError>(StatusCodes.Status400BadRequest)

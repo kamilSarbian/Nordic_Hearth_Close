@@ -81,6 +81,25 @@ namespace NordicHearthClose.Api.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("NordicHearthClose.Api.Domain.DemoInstance", b =>
+                {
+                    b.Property<short>("Id")
+                        .HasColumnType("smallint")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("LastResetAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_reset_at");
+
+                    b.HasKey("Id")
+                        .HasName("pk_demo_instance");
+
+                    b.ToTable("demo_instance", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_demo_instance_single_row", "id = 1");
+                        });
+                });
+
             modelBuilder.Entity("NordicHearthClose.Api.Domain.SalesTransaction", b =>
                 {
                     b.Property<Guid>("Id")

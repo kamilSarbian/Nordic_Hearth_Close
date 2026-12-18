@@ -70,6 +70,8 @@ public sealed class ContainerTests(ContainerTests.Image image, CashRegisterSchem
             ["Api__PublicCloseEndpointEnabled"] = "true",
             // The sale is from an earlier day; a catch-up run could close it before the test does.
             ["Closing__AutoCloseEnabled"] = "false",
+            // Its sample days would come after the sale.
+            ["Demo__Enabled"] = "false",
         });
         using var client = Client(api, port);
 
@@ -92,6 +94,52 @@ public sealed class ContainerTests(ContainerTests.Image image, CashRegisterSchem
 
         var (stdout, stderr) = await api.GetLogsAsync();
         Assert.DoesNotContain(_secret, stdout + stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Demo_runs_from_order_to_validated_export_and_does_not_log_sql()
+    {
+        await _database.MigrateAsync();
+        await _database.GrantRuntimeAsync();
+        await using var api = await StartAsync(RenderDefaultPort);
+        using var client = Client(api, RenderDefaultPort);
+
+        // The XSD comes from GitHub in the background, a moment after the start.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        while ((await (await client.GetAsync("/api/demo/status", timeout.Token)).ReadJsonAsync())
+            .GetProperty("xsd_validation").GetString() != "available")
+        {
+            await Task.Delay(1000, timeout.Token);
+        }
+
+        var sent = await (await client.PostAsync("/api/demo/send-order", content: null)).ReadJsonAsync();
+        var resent = await (await client.PostAsync("/api/demo/resend", content: null)).ReadJsonAsync();
+        var refused = await (await client.PostAsync("/api/demo/send-bad-signature", content: null)).ReadJsonAsync();
+        var closed = await (await client.PostAsync("/api/demo/close-today", content: null)).ReadJsonAsync();
+        var export = await (await client.GetAsync("/api/demo/export")).ReadJsonAsync();
+
+        Assert.Equal(201, sent.GetProperty("webhook_status").GetInt32());
+        Assert.Equal("duplicate_ignored", resent.GetProperty("webhook_body").GetProperty("status").GetString());
+        Assert.Equal(401, refused.GetProperty("webhook_status").GetInt32());
+        Assert.Equal(4, closed.GetProperty("close_body").GetProperty("report").GetProperty("report_number").GetInt32());
+        Assert.Equal("valid", export.GetProperty("xsd_validation").GetString());
+
+        var (stdout, stderr) = await api.GetLogsAsync();
+        Assert.Contains("Demo instance recreated", stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain("Executed DbCommand", stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain(_secret, stdout + stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Startup_failures_end_with_exit_code_1()
+    {
+        await _database.MigrateAsync();
+        await _database.GrantRuntimeAsync();
+
+        await AssertRefusesToStart(
+            "Startup refused: the applied migrations could not be read",
+            ("ConnectionStrings__Default", _database.RuntimeConnectionStringInNetwork.Replace("runtime-test-password", "wrong", StringComparison.Ordinal)));
+        await AssertRefusesToStart("WEBHOOK_SECRET must be set", ("WEBHOOK_SECRET", "too-short"));
     }
 
     private static string Iso(DateOnly date) => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -119,16 +167,16 @@ public sealed class ContainerTests(ContainerTests.Image image, CashRegisterSchem
         return api;
     }
 
-    private async Task AssertRefusesToStart(string expectedLog)
+    private async Task AssertRefusesToStart(string expectedLog, params (string Key, string Value)[] settings)
     {
-        await using var api = Api().Build();
+        await using var api = Api().WithEnvironment(settings.ToDictionary(s => s.Key, s => s.Value)).Build();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         await api.StartAsync(timeout.Token);
 
-        // Waits until the process has ended.
-        Assert.NotEqual(0, await api.GetExitCodeAsync(timeout.Token));
+        // Waits until the process has ended. An ordinary error code, not 139 (segmentation fault).
+        Assert.Equal(1, await api.GetExitCodeAsync(timeout.Token));
         var (stdout, stderr) = await api.GetLogsAsync();
-        Assert.Contains(expectedLog, stdout, StringComparison.Ordinal);
+        Assert.Contains(expectedLog, stdout + stderr, StringComparison.Ordinal);
         Assert.DoesNotContain("Now listening on", stdout + stderr, StringComparison.Ordinal);
     }
 

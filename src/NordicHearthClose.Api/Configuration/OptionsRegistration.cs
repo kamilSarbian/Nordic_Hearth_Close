@@ -62,6 +62,18 @@ public static class OptionsRegistration
                 "Api:CorsOrigins must contain only exact http(s) origins, e.g. https://www.example.com.")
             .ValidateOnStart();
 
+        services.AddOptions<DemoOptions>()
+            .Bind(configuration.GetSection(DemoOptions.SectionName))
+            .Validate(options => options.Enabled is not null, "Demo:Enabled must be true or false.")
+            .ValidateOnStart();
+
+        services.AddOptions<RateLimitOptions>()
+            .Bind(configuration.GetSection(RateLimitOptions.SectionName))
+            .Validate(
+                options => options.All.All(limit => limit is { PerClient: > 0, Global: > 0 }),
+                "RateLimits: PerClient and Global must be positive in Demo, Close, Export and Read.")
+            .ValidateOnStart();
+
         return services;
     }
 

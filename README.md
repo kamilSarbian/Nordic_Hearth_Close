@@ -274,11 +274,82 @@ readings of the XSD and the official example file, not confirmed rules:
 
 **Schema source.** The XSD is not in this repository, because
 [Skatteetaten/saf-t](https://github.com/Skatteetaten/saf-t) has no license that allows
-copying it. The tests download it from a pinned commit and accept only this exact file:
+copying it. The tests and the public demo download it from a pinned commit and accept only this
+exact file:
 
 - `Norwegian_SAF-T_Cash_Register_Schema_v_1.00.xsd`
 - commit `24088a0ce3d9359c4117aed5eefbdc590bec07d9`
 - SHA-256 `b89e2f153d4b1665de02923f6cd4b757cf681a3c77b5427f386328ead7893837`
+
+## Public demo
+
+`/api/demo/*` lets a visitor run the whole flow without a secret or any input. It exists only
+when `Demo:Enabled` is `true`, which is the case in Production. **Turning it on deletes data:**
+the first start, and every reset after it, empties all three tables. To try it locally, use a
+throwaway database and set `$env:Demo__Enabled = 'true'`.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /api/demo/send-order` | Makes a random order from a fixed copy of the Nordic Hearth menu, signs it and sends it |
+| `POST /api/demo/resend` | Sends the last order again, the same bytes with a new signature: `duplicate_ignored` |
+| `POST /api/demo/send-bad-signature` | Sends an order signed with a wrong key: `401`, nothing stored |
+| `POST /api/demo/close-today` | Closes today in Oslo, and first any earlier day still open |
+| `GET /api/demo/export` | `file_name`, `xsd_validation` and `xml` of this instance's closed days |
+| `GET /api/demo/status` | Last and next reset, orders since the reset and their limit, Z reports, XSD state |
+
+- **The same code as the webhook.** Orders go through `PaymentWebhookProcessor`, the class behind
+  the webhook endpoint: signature check, validation and storage. The call happens inside the
+  process, not over HTTP.
+- **The webhook's answer is wrapped.** The three send actions return `200` with `webhook_status`
+  and `webhook_body`, because a `401` is an expected result here. `close-today` returns
+  `close_status` (201 or 200), `close_body` and `next_reset_at` in the same way.
+- **When the demo itself refuses, it answers `409`** with an `error_code`: `send_order_first`
+  (the last order is kept in memory, so it is gone after a restart or a reset) or
+  `demo_capacity_reached`.
+- **Limit: 100 orders per instance**, counted under a lock. The sample days do not count. The
+  signed webhook itself has no such limit, but its orders do count.
+- The export covers up to 31 days within one calendar year, so in the first days of January the
+  December days are left out.
+
+**Reset.** Z reports are immutable within one demo instance; the instance is recreated nightly
+and 15 minutes after a demo close. A reset empties the sales, their lines and the Z reports, so
+numbering starts again at 1, and adds three closed sample days (Z reports 1 to 3, the three days
+before today). All of it is one transaction under the exclusive closing lock.
+
+- Times: 04:00 in Oslo, one hour after the automatic close, or 15 minutes after the first manual
+  close since the last reset, whichever comes first.
+- A sleeping process misses the time. A reset that is due therefore also runs at startup and
+  before any demo request is answered, so no demo answer comes from an expired instance.
+- The trigger that rejects changes to Z reports stays as it is. `TRUNCATE` does not fire it, and
+  only the function `reset_demo_instance`, owned by `nhc_migrator`, may truncate.
+
+**XSD validation.** After startup the API downloads the official XSD in the background (pinned
+commit and SHA-256, 10 second timeout, a new attempt every 5 minutes). The demo export is then
+validated against the official XSD: `xsd_validation` is `valid`, `invalid`, or `unavailable`
+while there is no schema. Everything else works without it. In `status` the field only says
+whether the schema is loaded: `available` or `unavailable`.
+
+## Request limits
+
+Requests per minute, set in `RateLimits`. Above a limit the answer is `429` with
+`error_code: rate_limit_exceeded` and a `Retry-After` header.
+
+| Group | Per client | Everyone together |
+|---|---|---|
+| Demo `send-order`, `resend` and `send-bad-signature` | 10 | 60 |
+| Demo `close-today` | 3 | 10 |
+| Demo `export` and `GET /api/saf-t/cash-register` | 5 | 20 |
+| Reads: demo `status`, transactions, Z reports, closing status, `/health` | 60 | 300 |
+
+The signed webhook, `/health/live`, Swagger and the OpenAPI document have no limit.
+
+**The client address is not trusted.** Render's documentation does not say how an application
+learns it. The only source is
+[a feedback thread](https://feedback.render.com/features/p/send-the-correct-xforwardedfor):
+in 2021 Render staff wrote that the first `X-Forwarded-For` entry is the client, and a user later
+reported that a value sent by the client is kept. The first entry is used, and anyone can forge
+it. The per-client limits only keep ordinary visitors apart; the limits for everyone protect the
+service. Someone who uses those up makes the others wait, for at most a minute at a time.
 
 ## Deployment
 
@@ -316,6 +387,7 @@ never in this repository.
    the full SHA of the current `main` commit and the phrase `MIGRATE_NEON_PRODUCTION`. It stops
    unless the SHA is current and both CI jobs passed for it.
 5. **Neon, privileges.** In the same SQL Editor and database, run `docs/neon/runtime-grants.sql`.
+   The editor runs it as `neondb_owner`; it can be run any number of times.
 6. **Render, Blueprint.** Create a Blueprint from this repository. When Render asks for
    `ConnectionStrings__Default`, enter the **pooled** address (host with `-pooler`):
 
@@ -335,19 +407,22 @@ never in this repository.
 ### Later deployments
 
 Deploys are manual (`autoDeployTrigger: off`). If a release contains migrations, run step 4
-first, then step 5 if a migration added a table or a column the API updates, then deploy in
-the Render dashboard. Migrations must therefore work with the version that is still running.
+first, then step 5 if a migration added a table, a function or a column the API updates, then
+deploy in the Render dashboard. Migrations must therefore work with the version that is still running.
 
 ### How it behaves
 
 - **Missing migrations stop the start.** In Production the API reads `__EFMigrationsHistory`
   before anything else. If a migration is missing, or the history cannot be read, it logs an
   error that names the problem and exits. It never applies migrations itself.
+- **A failed start exits with code 1.** Any startup error is caught and logged. Left unhandled,
+  it would end in `abort()`, which as PID 1 in a container shows up as 139, a segmentation fault.
 - **Two health endpoints.** `/health/live` only shows that the process answers; Render polls it,
   so health checks do not keep Neon awake. `/health` also checks the database.
 - **No public close.** `Api:PublicCloseEndpointEnabled` is `false` in Production, so
   `POST /api/business-days/{date}/close` answers `404` and is not in the OpenAPI document. Days
-  are closed by the automatic close.
+  are closed by the automatic close, and today by the demo's `close-today`.
+- **No SQL in the log.** Production logs EF Core commands from Warning up.
 - **CORS.** Browsers may call the API with GET and POST from `https://www.kamilsarbian.dev`
   only (`Api:CorsOrigins`). Development also allows `http://localhost:5173` and `:5174`. CORS
   protects browsers, not the API: other clients can still call every public endpoint.
@@ -376,6 +451,8 @@ There are no session-level locks, `SET`, `LISTEN` or temporary tables.
 
 `nhc_runtime` can read and insert, and update a single column: `z_report_number`, assigned at
 close. It cannot change or delete a sale or a Z report, truncate a table or change the schema.
+Its one way to delete anything is `reset_demo_instance`, which empties the whole demo. The
+function runs with its owner's rights (`SECURITY DEFINER`) and a fixed `search_path`.
 `NeonRolesTests` runs both scripts as a non-superuser owner, like on Neon, and then records,
 closes and exports as `nhc_runtime`. It also fails if a new table is missing from
 `runtime-grants.sql`.
@@ -407,6 +484,8 @@ closes and exports as `nhc_runtime`. It also fails if a new table is missing fro
   run whole nights and both DST changes with a fake clock.
 - **SAF-T export refuses rather than guesses.** A report that disagrees with its transactions,
   or a code without a mapping, stops the export; there is no partial or best-effort file.
+- **The demo close needs no record of its own.** When the next reset is due follows from the last
+  reset and the first manual Z report after it, so a crash cannot lose the 15-minute deadline.
 - **Migrations never run at application startup.** Apply them explicitly with
   `dotnet-ef database update`; CI fails if the model has changes without a migration.
   In Production the API refuses to start while one is missing.

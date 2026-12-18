@@ -1,4 +1,6 @@
 using System.Net;
+using System.Text;
+using Microsoft.Extensions.Time.Testing;
 using NordicHearthClose.Tests.Infrastructure;
 using Npgsql;
 using static NordicHearthClose.Tests.Infrastructure.WebhookRequests;
@@ -14,6 +16,8 @@ public sealed class NeonRolesTests(NeonRolesTests.MigratedDatabase fixture, Cash
         "__EFMigrationsHistory: SELECT",
         "business_day_closes: INSERT",
         "business_day_closes: SELECT",
+        "demo_instance: SELECT",
+        "reset_demo_instance: EXECUTE",
         "sales_transaction_lines: INSERT",
         "sales_transaction_lines: SELECT",
         "sales_transactions.z_report_number: UPDATE",
@@ -59,6 +63,11 @@ public sealed class NeonRolesTests(NeonRolesTests.MigratedDatabase fixture, Cash
             JOIN pg_attribute t ON t.attrelid = c.oid
             CROSS JOIN LATERAL aclexplode(t.attacl) a
             WHERE c.relnamespace = 'public'::regnamespace AND a.grantee = 'nhc_runtime'::regrole
+            UNION ALL
+            SELECT p.proname || ': ' || a.privilege_type
+            FROM pg_proc p
+            CROSS JOIN LATERAL aclexplode(p.proacl) a
+            WHERE p.pronamespace = 'public'::regnamespace AND a.grantee = 'nhc_runtime'::regrole
             """);
         var unlistedTables = await QueryAsync("""
             SELECT relname::text FROM pg_class
@@ -70,6 +79,42 @@ public sealed class NeonRolesTests(NeonRolesTests.MigratedDatabase fixture, Cash
         Assert.Empty(unlistedTables);
     }
 
+    [Fact]
+    public async Task Only_the_runtime_role_and_the_owner_may_reset_the_demo()
+    {
+        var settings = await QueryAsync("""
+            SELECT prosecdef || ' ' || array_to_string(proconfig, ';') || ' ' || proowner::regrole || ' '
+                || has_function_privilege('public', oid, 'EXECUTE')
+            FROM pg_proc WHERE proname = 'reset_demo_instance'
+            """);
+
+        Assert.Equal(["true search_path=pg_catalog, public, pg_temp nhc_migrator false"], settings);
+    }
+
+    [Fact]
+    public async Task Demo_works_as_the_runtime_role_including_resets_it_could_not_do_itself()
+    {
+        await using var database = await NeonLikeDatabase.StartAsync();
+        await database.CreateRolesAsync();
+        await database.MigrateAsync();
+        await database.GrantRuntimeAsync();
+        var clock = new FakeTimeProvider(DemoHost.Start);
+        await using var demo = await DemoHost.StartAsync(database.RuntimeConnectionString, clock);
+
+        Assert.Equal(201, (await demo.Post("send-order")).GetProperty("webhook_status").GetInt32());
+        Assert.Equal(201, (await demo.Post("close-today")).GetProperty("close_status").GetInt32());
+        clock.Advance(TimeSpan.FromMinutes(15));
+        var status = await demo.Get("status");
+        var export = await demo.Get("export");
+        var truncate = await Assert.ThrowsAsync<PostgresException>(() => NeonLikeDatabase.ExecuteAsync(
+            database.RuntimeConnectionString, "TRUNCATE sales_transaction_lines, sales_transactions, business_day_closes"));
+
+        Assert.Equal(0, status.GetProperty("transactions_since_reset").GetInt32());
+        Assert.Equal(3, status.GetProperty("z_reports").GetArrayLength());
+        Assert.Empty(schema.Validate(Encoding.UTF8.GetBytes(export.GetProperty("xml").GetString()!)));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, truncate.SqlState);
+    }
+
     [Theory]
     [InlineData("CREATE TABLE extra (id int)")]
     [InlineData("CREATE TEMPORARY TABLE extra (id int)")]
@@ -78,6 +123,8 @@ public sealed class NeonRolesTests(NeonRolesTests.MigratedDatabase fixture, Cash
     [InlineData("ALTER TABLE business_day_closes DISABLE TRIGGER trg_business_day_closes_immutable")]
     [InlineData("TRUNCATE sales_transaction_lines, sales_transactions, business_day_closes")]
     [InlineData("DELETE FROM sales_transactions")]
+    [InlineData("UPDATE demo_instance SET last_reset_at = now()")]
+    [InlineData("INSERT INTO demo_instance VALUES (1, now())")]
     [InlineData("UPDATE sales_transactions SET total_amount = 1")]
     [InlineData("UPDATE business_day_closes SET gross_total = 1")]
     [InlineData("INSERT INTO \"__EFMigrationsHistory\" VALUES ('x', 'x')")]

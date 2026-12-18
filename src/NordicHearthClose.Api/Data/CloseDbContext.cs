@@ -14,6 +14,8 @@ public sealed class CloseDbContext(DbContextOptions<CloseDbContext> options) : D
 
     public DbSet<BusinessDayClose> BusinessDayCloses => Set<BusinessDayClose>();
 
+    public DbSet<DemoInstance> DemoInstances => Set<DemoInstance>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<SalesTransaction>(entity =>
@@ -126,6 +128,15 @@ public sealed class CloseDbContext(DbContextOptions<CloseDbContext> options) : D
             entity.HasIndex(c => c.BusinessDate).IsUnique().HasDatabaseName("ux_business_day_closes_business_date");
             // Alternate key: unique and the FK target of sales_transactions.z_report_number.
             entity.HasAlternateKey(c => c.ReportNumber).HasName("ak_business_day_closes_report_number");
+        });
+
+        modelBuilder.Entity<DemoInstance>(entity =>
+        {
+            entity.ToTable("demo_instance", table =>
+                table.HasCheckConstraint("ck_demo_instance_single_row", "id = 1"));
+            entity.HasKey(d => d.Id).HasName("pk_demo_instance");
+            entity.Property(d => d.Id).HasColumnName("id").ValueGeneratedNever();
+            entity.Property(d => d.LastResetAt).HasColumnName("last_reset_at");
         });
     }
 }

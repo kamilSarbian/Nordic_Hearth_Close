@@ -10,7 +10,11 @@ public enum RecordStatus
     DuplicateEvent,
     EventPayloadMismatch,
     PaymentAlreadyRecorded,
+    CapacityReached,
 }
+
+/// <summary>At most <see cref="Limit"/> transactions received at or after <see cref="Since"/>.</summary>
+public sealed record DemoCapacity(int Limit, DateTimeOffset Since);
 
 public sealed record RecordResult(RecordStatus Status, Guid? TransactionId);
 
@@ -24,6 +28,7 @@ public sealed class SalesTransactionRecorder(CloseDbContext db, VatPolicy vatPol
     public async Task<RecordResult> RecordAsync(
         ValidatedPaymentEvent paymentEvent,
         string payloadSha256,
+        DemoCapacity? capacity,
         CancellationToken cancellationToken)
     {
         var transactionId = Guid.CreateVersion7();
@@ -83,6 +88,21 @@ public sealed class SalesTransactionRecorder(CloseDbContext db, VatPolicy vatPol
                     };
                 }));
                 await db.SaveChangesAsync(cancellationToken);
+
+                // Counted after the insert, so a duplicate is still answered as a duplicate when
+                // the demo is full. The lock makes concurrent demo inserts count one by one.
+                if (capacity is not null)
+                {
+                    await db.Database.ExecuteSqlAsync(
+                        $"SELECT pg_advisory_xact_lock({AdvisoryLocks.DemoCapacityClass}, {AdvisoryLocks.DemoCapacityObject})",
+                        cancellationToken);
+                    if (await db.SalesTransactions.CountAsync(t => t.ReceivedAt >= capacity.Since, cancellationToken) > capacity.Limit)
+                    {
+                        await transaction.RollbackAsync(cancellationToken);
+                        return new RecordResult(RecordStatus.CapacityReached, null);
+                    }
+                }
+
                 await transaction.CommitAsync(cancellationToken);
                 return new RecordResult(RecordStatus.Created, transactionId);
             }

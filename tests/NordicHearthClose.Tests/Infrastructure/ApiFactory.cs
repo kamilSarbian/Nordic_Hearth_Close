@@ -9,7 +9,7 @@ namespace NordicHearthClose.Tests.Infrastructure;
 
 /// <summary>
 /// Hosts the real API in memory with explicit configuration overrides. The automatic close
-/// service is disabled unless a test sets Closing:AutoCloseEnabled=true.
+/// service and the demo are disabled, and request limits are out of reach, unless a test sets them.
 /// </summary>
 public sealed class ApiFactory(
     string connectionString,
@@ -35,7 +35,14 @@ public sealed class ApiFactory(
                 // Added last, so it also overrides a WEBHOOK_SECRET set in the machine's environment.
                 ["WEBHOOK_SECRET"] = webhookSecret ?? string.Empty,
                 ["Closing:AutoCloseEnabled"] = "false",
+                ["Demo:Enabled"] = "false",
             };
+            foreach (var group in new[] { "Demo", "Close", "Export", "Read" })
+            {
+                settings[$"RateLimits:{group}:PerClient"] = "100000";
+                settings[$"RateLimits:{group}:Global"] = "100000";
+            }
+
             foreach (var (key, value) in extraSettings ?? new Dictionary<string, string?>())
             {
                 settings[key] = value;
