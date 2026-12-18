@@ -1,44 +1,68 @@
 using System.Net;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using NordicHearthClose.Api.Configuration;
 using NordicHearthClose.Tests.Infrastructure;
 
 namespace NordicHearthClose.Tests;
 
-/// <summary>Startup validation runs before any database access, so no container is needed.</summary>
+/// <summary>
+/// Startup validation runs before any database access, so no container is needed.
+/// The rejection tests start a plain in-process host with the application's own option
+/// registration (<see cref="OptionsRegistration.AddCloseOptions"/>) and configuration that
+/// exists only in that host: no environment variables, no appsettings, no shared state.
+/// They do not go through WebApplicationFactory: when Program's own app.Run() fails fast, the
+/// factory can lose the race to its already disposed host and throw ObjectDisposedException
+/// instead of the validation error.
+/// </summary>
 public sealed class StartupConfigurationTests
 {
     // Never connected to: the host must refuse to start before touching the database.
     private const string UnusedConnectionString = "Host=127.0.0.1;Port=1;Database=unused;Username=unused";
+
+    private static readonly IReadOnlyDictionary<string, string?> ValidSettings = new Dictionary<string, string?>
+    {
+        ["WEBHOOK_SECRET"] = ApiFactory.ValidSecret,
+        ["ConnectionStrings:Default"] = UnusedConnectionString,
+        ["Vat:DineInRateBps"] = "2500",
+        ["Vat:TakeawayRateBps"] = "1500",
+        ["Vat:StandardRateBps"] = "2500",
+        ["Closing:AutoCloseEnabled"] = "false",
+        ["Closing:AutoCloseLocalTime"] = "03:00",
+    };
+
+    [Fact]
+    public async Task Valid_settings_start()
+    {
+        using var host = BuildHost(new Dictionary<string, string?>());
+
+        await host.StartAsync();
+        await host.StopAsync();
+    }
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("too-short-secret")]
     [InlineData("0123456789012345678901234567890")] // 31 characters
-    public void App_does_not_start_without_a_32_character_webhook_secret(string? secret)
+    public async Task App_does_not_start_without_a_32_character_webhook_secret(string? secret)
     {
-        using var factory = new ApiFactory(UnusedConnectionString, secret);
+        var exception = await StartAndExpectValidationFailure<WebhookOptions>("WEBHOOK_SECRET", secret);
 
-        var exception = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
-
-        var validation = FindInChain<OptionsValidationException>(exception);
-        Assert.NotNull(validation);
-        Assert.Contains("WEBHOOK_SECRET", validation.Message);
+        Assert.Equal(["WEBHOOK_SECRET must be set and at least 32 characters long."], exception.Failures);
     }
 
     [Theory]
     [InlineData("Vat:DineInRateBps", "10001")]
     [InlineData("Vat:TakeawayRateBps", "-1")]
     [InlineData("Vat:StandardRateBps", "")]
-    public void App_does_not_start_with_an_invalid_vat_rule(string key, string value)
+    public async Task App_does_not_start_with_an_invalid_vat_rule(string key, string value)
     {
-        using var factory = new ApiFactory(UnusedConnectionString, ApiFactory.ValidSecret, new Dictionary<string, string?> { [key] = value });
+        var exception = await StartAndExpectValidationFailure<VatOptions>(key, value);
 
-        var exception = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
-
-        var validation = FindInChain<OptionsValidationException>(exception);
-        Assert.NotNull(validation);
-        Assert.Contains("Vat:", validation.Message);
+        Assert.Equal([$"{key} must be set to 0-10000."], exception.Failures);
     }
 
     [Theory]
@@ -46,19 +70,16 @@ public sealed class StartupConfigurationTests
     [InlineData("Closing:AutoCloseLocalTime", "25:00")]
     [InlineData("Closing:AutoCloseLocalTime", "")]
     [InlineData("Closing:AutoCloseEnabled", "")]
-    public void App_does_not_start_with_an_invalid_closing_schedule(string key, string value)
+    public async Task App_does_not_start_with_an_invalid_closing_schedule(string key, string value)
     {
-        using var factory = new ApiFactory(UnusedConnectionString, ApiFactory.ValidSecret, new Dictionary<string, string?> { [key] = value });
+        var exception = await StartAndExpectValidationFailure<ClosingOptions>(key, value);
 
-        var exception = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
-
-        var validation = FindInChain<OptionsValidationException>(exception);
-        Assert.NotNull(validation);
-        Assert.Contains("Closing:", validation.Message);
+        var failure = Assert.Single(exception.Failures);
+        Assert.StartsWith($"{key} must be", failure, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task App_starts_with_a_32_character_webhook_secret()
+    public async Task App_starts_with_a_32_character_webhook_secret_and_validates_its_options()
     {
         await using var factory = new ApiFactory(UnusedConnectionString, new string('s', 32));
         using var client = factory.CreateClient();
@@ -66,30 +87,35 @@ public sealed class StartupConfigurationTests
         var response = await client.GetAsync("/openapi/v1.json");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        // Program registers the same validated options as the tests above.
+        Assert.NotEmpty(factory.Services.GetServices<IValidateOptions<WebhookOptions>>());
+        Assert.NotEmpty(factory.Services.GetServices<IValidateOptions<DatabaseOptions>>());
+        Assert.NotEmpty(factory.Services.GetServices<IValidateOptions<VatOptions>>());
+        Assert.NotEmpty(factory.Services.GetServices<IValidateOptions<ClosingOptions>>());
     }
 
-    private static T? FindInChain<T>(Exception? exception)
-        where T : Exception
+    private static async Task<OptionsValidationException> StartAndExpectValidationFailure<TOptions>(string key, string? value)
     {
-        for (var current = exception; current is not null; current = current.InnerException)
-        {
-            if (current is T match)
-            {
-                return match;
-            }
+        using var host = BuildHost(new Dictionary<string, string?> { [key] = value });
 
-            if (current is AggregateException aggregate)
-            {
-                foreach (var inner in aggregate.InnerExceptions)
-                {
-                    if (FindInChain<T>(inner) is { } nested)
-                    {
-                        return nested;
-                    }
-                }
-            }
+        var exception = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
+
+        Assert.Equal(typeof(TOptions), exception.OptionsType);
+        return exception;
+    }
+
+    /// <summary>A host with only the application's options and configuration owned by this host.</summary>
+    private static IHost BuildHost(IReadOnlyDictionary<string, string?> overrides)
+    {
+        var settings = new Dictionary<string, string?>(ValidSettings);
+        foreach (var (key, value) in overrides)
+        {
+            settings[key] = value;
         }
 
-        return null;
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+        builder.Configuration.AddInMemoryCollection(settings);
+        builder.Services.AddCloseOptions(builder.Configuration);
+        return builder.Build();
     }
 }

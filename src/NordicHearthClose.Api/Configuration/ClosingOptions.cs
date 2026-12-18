@@ -13,8 +13,4 @@ public sealed class ClosingOptions
     public string AutoCloseLocalTime { get; set; } = "03:00";
 
     public TimeOnly LocalTime => TimeOnly.ParseExact(AutoCloseLocalTime, "HH:mm", CultureInfo.InvariantCulture);
-
-    public static bool IsValid(ClosingOptions options) =>
-        options.AutoCloseEnabled is not null
-        && TimeOnly.TryParseExact(options.AutoCloseLocalTime, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
 }

@@ -17,12 +17,4 @@ public sealed class VatOptions
 
     /// <summary>Categories (e.g. alcohol) that always use <see cref="StandardRateBps"/>. Case-insensitive.</summary>
     public List<string> StandardRateCategories { get; set; } = [];
-
-    public static bool IsValid(VatOptions options) =>
-        IsRate(options.DineInRateBps)
-        && IsRate(options.TakeawayRateBps)
-        && IsRate(options.StandardRateBps)
-        && options.StandardRateCategories.TrueForAll(c => !string.IsNullOrWhiteSpace(c));
-
-    private static bool IsRate(int? bps) => bps is >= 0 and <= 10_000;
 }

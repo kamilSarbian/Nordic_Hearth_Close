@@ -11,37 +11,9 @@ using NordicHearthClose.Api.Webhooks;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Both options are validated when the host starts: a missing or short WEBHOOK_SECRET,
-// or a missing connection string, stops the application before it serves anything.
-builder.Services.AddOptions<WebhookOptions>()
-    .Configure<IConfiguration>((options, configuration) =>
-        options.Secret = configuration[WebhookOptions.SecretKey] ?? string.Empty)
-    .Validate(
-        options => options.Secret.Length >= WebhookOptions.MinimumSecretLength,
-        $"{WebhookOptions.SecretKey} must be set and at least {WebhookOptions.MinimumSecretLength} characters long.")
-    .ValidateOnStart();
-
-builder.Services.AddOptions<DatabaseOptions>()
-    .Configure<IConfiguration>((options, configuration) =>
-        options.ConnectionString = configuration.GetConnectionString(DatabaseOptions.ConnectionStringName) ?? string.Empty)
-    .Validate(
-        options => !string.IsNullOrWhiteSpace(options.ConnectionString),
-        $"ConnectionStrings:{DatabaseOptions.ConnectionStringName} must be set.")
-    .ValidateOnStart();
-
-builder.Services.AddOptions<VatOptions>()
-    .Bind(builder.Configuration.GetSection(VatOptions.SectionName))
-    .Validate(
-        VatOptions.IsValid,
-        "Vat:DineInRateBps, Vat:TakeawayRateBps and Vat:StandardRateBps must be set to 0-10000; categories must not be blank.")
-    .ValidateOnStart();
-
-builder.Services.AddOptions<ClosingOptions>()
-    .Bind(builder.Configuration.GetSection(ClosingOptions.SectionName))
-    .Validate(
-        ClosingOptions.IsValid,
-        "Closing:AutoCloseEnabled must be true or false and Closing:AutoCloseLocalTime must be HH:mm.")
-    .ValidateOnStart();
+// All options are validated when the host starts: an invalid WEBHOOK_SECRET, connection
+// string, VAT rule or closing schedule stops the application before it serves anything.
+builder.Services.AddCloseOptions(builder.Configuration);
 
 builder.Services.AddDbContext<CloseDbContext>((services, options) =>
     options.UseNpgsql(services.GetRequiredService<IOptions<DatabaseOptions>>().Value.ConnectionString));

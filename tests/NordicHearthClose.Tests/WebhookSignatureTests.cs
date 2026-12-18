@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using NordicHearthClose.Tests.Infrastructure;
 using static NordicHearthClose.Tests.Infrastructure.WebhookRequests;
 
@@ -15,13 +16,16 @@ namespace NordicHearthClose.Tests;
 public sealed class WebhookSignatureTests(PostgresFixture database) : IAsyncLifetime
 {
     private const string WrongSecret = "a-different-secret-that-is-long-enough-xyz";
+    // The server's clock stands still, so the tolerance boundary does not move while a request
+    // is in flight. Started at real time because the other tests sign with the real clock.
+    private readonly FakeTimeProvider _clock = new(DateTimeOffset.UtcNow);
     private ApiFactory _factory = null!;
     private HttpClient _client = null!;
 
     public async Task InitializeAsync()
     {
         await database.ResetAsync();
-        _factory = new ApiFactory(database.ConnectionString, ApiFactory.ValidSecret);
+        _factory = new ApiFactory(database.ConnectionString, ApiFactory.ValidSecret, timeProvider: _clock);
         _client = _factory.CreateClient();
     }
 
@@ -61,7 +65,7 @@ public sealed class WebhookSignatureTests(PostgresFixture database) : IAsyncLife
     [InlineData(301)]
     public async Task Timestamp_outside_300_seconds_returns_401(int offsetSeconds)
     {
-        var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + offsetSeconds;
+        var timestamp = _clock.GetUtcNow().ToUnixTimeSeconds() + offsetSeconds;
 
         await AssertRejected(Signed(ValidPayload(), timestamp: timestamp), "TimestampOutOfTolerance");
     }
