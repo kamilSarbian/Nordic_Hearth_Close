@@ -118,7 +118,7 @@ public static class SafTCashRegisterBuilder
             El("eventType", SafTCodes.ZReport),
             El("eventDate", Date(report.ClosedAt)),
             El("eventTime", Time(report.ClosedAt)),
-            El("eventText", $"Z report {number} for business date {Date(report.BusinessDate)}"),
+            El("eventText", $"Z report {number}, business date {Date(report.BusinessDate)}"),
             new XElement(Ns + "eventReport",
                 El("reportID", number),
                 El("reportType", "Z report"),

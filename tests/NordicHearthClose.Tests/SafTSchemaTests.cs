@@ -70,9 +70,9 @@ public sealed class SafTSchemaTests(PostgresFixture database, CashRegisterSchema
     }
 
     [Fact]
-    public async Task Long_category_and_control_characters_in_text_are_valid()
+    public async Task Long_category_and_non_ascii_text_are_valid()
     {
-        await _host.Sell("2026-12-10T12:00:00+01:00", "dine_in", "demo", (new string('K', 100), 1, 10000), ("Bell\u0007", 1, 10000));
+        await _host.Sell("2026-12-10T12:00:00+01:00", "dine_in", "demo", (new string('K', 100), 1, 10000), ("Smørbrød\t🍔", 1, 10000));
         await _host.Close("2026-12-10");
 
         await AssertValid("2026-12-10", "2026-12-10", reports: 1, transactions: 1);

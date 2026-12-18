@@ -27,6 +27,7 @@ public static class WebhookErrorCodes
     public const string InvalidLinePosition = "invalid_line_position";
     public const string DuplicateLinePosition = "duplicate_line_position";
     public const string InvalidLineText = "invalid_line_text";
+    public const string InvalidCharacters = "invalid_characters";
     public const string InvalidQuantity = "invalid_quantity";
     public const string InvalidAmount = "invalid_amount";
     public const string LineTotalMismatch = "line_total_mismatch";

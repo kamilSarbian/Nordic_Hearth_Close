@@ -55,7 +55,7 @@ public static class SafTCodes
     public static string ArticleGroupIdFor(string category)
     {
         var id = ArticleGroupPrefix + category;
-        if (id.Length <= MaxIdLength && id == SafTFormat.Text(id))
+        if (id.Length <= MaxIdLength)
         {
             return id;
         }

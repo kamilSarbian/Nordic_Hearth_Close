@@ -45,7 +45,6 @@ public sealed class SafTFormatTests
         Assert.Equal("AG-Main Courses", SafTCodes.ArticleGroupIdFor("Main Courses"));
         Assert.Equal(35, SafTCodes.ArticleGroupIdFor(longest + "A").Length);
         Assert.NotEqual(SafTCodes.ArticleGroupIdFor(longest + "A"), SafTCodes.ArticleGroupIdFor(longest + "B"));
-        Assert.NotEqual(SafTCodes.ArticleGroupIdFor("Bell\u0007"), SafTCodes.ArticleGroupIdFor("Bell\u0008"));
     }
 
     [Fact]

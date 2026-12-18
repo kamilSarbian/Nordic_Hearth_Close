@@ -59,6 +59,39 @@ public sealed class WebhookValidationTests(PostgresFixture database) : IAsyncLif
         Assert.Equal(0, await db.SalesTransactions.CountAsync());
     }
 
+    [Theory]
+    [InlineData("name", "Bell\u0007")]
+    [InlineData("category", "Bell\u0007")]
+    [InlineData("name", "Null\0")]
+    [InlineData("name", "Delete\u007F")]
+    [InlineData("name", "C1\u0080control")]
+    [InlineData("category", "Not a character\uFFFE")]
+    public async Task Control_and_non_xml_characters_return_422_and_store_nothing(string field, string value)
+    {
+        var payload = ValidPayload();
+        payload.Lines()[1][field] = value;
+
+        var response = await _client.SendAsync(Signed(payload));
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        var body = await response.ReadJsonAsync();
+        Assert.Equal("invalid_characters", body.GetProperty("error_code").GetString());
+        Assert.Equal($"order.lines[1].{field}", body.GetProperty("field").GetString());
+        await using var db = database.CreateDbContext();
+        Assert.Equal(0, await db.SalesTransactions.CountAsync());
+    }
+
+    [Fact]
+    public async Task Tab_line_breaks_and_emoji_in_text_are_accepted()
+    {
+        var payload = ValidPayload();
+        payload.Lines()[0]["name"] = "Smørbrød\t1\r\n🍔";
+
+        var response = await _client.SendAsync(Signed(payload));
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+    }
+
     [Fact]
     public async Task Fractional_amount_is_rejected_as_malformed_json()
     {

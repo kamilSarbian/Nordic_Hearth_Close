@@ -159,6 +159,44 @@ public sealed partial class SafTExportTests(PostgresFixture database) : IAsyncLi
     }
 
     [Fact]
+    public async Task Z_report_event_names_the_report_and_its_business_date()
+    {
+        await _host.Sell("2026-12-10T12:00:00+01:00");
+        await _host.Close("2026-12-10");
+        await _host.Close("2026-12-11");
+
+        var xml = await _host.ExportXml("2026-12-10", "2026-12-11");
+
+        // Closed later than the business date, so eventDate alone does not tell the day.
+        Assert.Equal(
+            [("2026-12-20", "Z report 1, business date 2026-12-10"), ("2026-12-20", "Z report 2, business date 2026-12-11")],
+            xml.All("event").Select(e => (e.Child("eventDate")!, e.Child("eventText")!)));
+    }
+
+    /// <summary>Rows from before the webhook rejected such text: the export refuses, it does not alter.</summary>
+    [Theory]
+    [InlineData("UPDATE sales_transaction_lines SET name = 'Bell' || chr(7)")]
+    [InlineData("UPDATE sales_transaction_lines SET category = 'Bell' || chr(7)")]
+    [InlineData("UPDATE sales_transaction_lines SET name = 'Delete' || chr(127)")]
+    public async Task Stored_text_with_control_characters_returns_500_and_no_file(string legacyData)
+    {
+        await _host.Sell("2026-12-10T12:00:00+01:00");
+        await using (var db = database.CreateDbContext())
+        {
+            Assert.Equal(1, await db.Database.ExecuteSqlRawAsync(legacyData));
+        }
+
+        await _host.Close("2026-12-10");
+
+        var response = await _host.Get("2026-12-10", "2026-12-10");
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal("export_inconsistent", (await response.ReadJsonAsync()).GetProperty("error_code").GetString());
+        var error = Assert.Single(_host.Factory.Logs.Entries, e => e.Level == LogLevel.Error);
+        Assert.Contains("characters that are not allowed", error.Exception);
+    }
+
+    [Fact]
     public async Task Grand_total_accumulates_over_reports_also_before_the_range()
     {
         await _host.Sell("2026-12-10T12:00:00+01:00", lines: ("Burgers", 1, 10000));
@@ -224,6 +262,7 @@ public sealed partial class SafTExportTests(PostgresFixture database) : IAsyncLi
     [InlineData("?from=2026-12-10&to=2026-12-32", "invalid_date", "to")]
     [InlineData("?from=2026-12-11&to=2026-12-10", "invalid_date_range", "from")]
     [InlineData("?from=2026-12-01&to=2027-01-01", "date_range_too_long", "to")] // 32 days
+    [InlineData("?from=2026-12-31&to=2027-01-01", "range_crosses_fiscal_year", "to")]
     public async Task Bad_range_returns_400(string query, string errorCode, string field)
     {
         var response = await _host.Client.GetAsync("/api/saf-t/cash-register" + query);

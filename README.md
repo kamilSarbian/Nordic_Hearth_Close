@@ -92,6 +92,9 @@ Amounts are integers in øre.
 Retries must resend a byte-identical body; any byte difference with the same event_id
 returns 409 event_payload_mismatch.
 
+`category` and `name` must not contain characters that XML 1.0 cannot carry, or control
+characters other than tab, line feed and carriage return: `422 invalid_characters`.
+
 ## VAT
 
 Simplified demo rules, not tax advice.
@@ -217,11 +220,13 @@ official XSD.
   their `z_report_number`. A late transaction is therefore in the file once, with the report
   that included it, and its `transDate` can be earlier than `startDate`. Sales not yet in a
   Z report are not exported.
-- `400` for a malformed date, `from` after `to`, or more than 31 days (both ends count);
+- `400` for a malformed date, `from` after `to`, more than 31 days (both ends count), or
+  `from` and `to` in different years (`range_crosses_fiscal_year`);
   `422 no_closed_days_in_range` when no day in the range is closed.
 - Before writing, every report is recomputed from its transactions and compared with the
-  stored snapshot. Any difference, or a code that cannot be mapped, gives
-  `500 export_inconsistent` and no file; the log has the details.
+  stored snapshot. Any difference, a code that cannot be mapped, or stored text with
+  characters the webhook now rejects gives `500 export_inconsistent` and no file; the log
+  has the details.
 
 **Codes**
 
@@ -259,8 +264,10 @@ readings of the XSD and the official example file, not confirmed rules:
   voids, training) are 0. Breakdowns that need at least one row get a "None" row with zeros.
   A Z report without sales gets zero rows, with the article group `NOSALES`.
 - `nr` and `transID` are both the public order number, and `desc` names the Z report, because
-  the format has no field for that link.
-- `fiscalYear` is the year of `from`. Dates and times are Europe/Oslo wall clock.
+  the format has no field for that link. `eventText` of a Z report names its business date,
+  which can be earlier than the event date.
+- `fiscalYear` is the calendar year of the range, which cannot cross into another year.
+  Dates and times are Europe/Oslo wall clock.
 - The file name follows the official example: `SAF-T Cash Register_<company>_<yyyyMMddHHmmss>.xml`.
 
 **Schema source.** The XSD is not in this repository, because

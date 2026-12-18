@@ -1,5 +1,5 @@
 using System.Globalization;
-using System.Xml;
+using NordicHearthClose.Api.Common;
 using NordicHearthClose.Api.Domain;
 
 namespace NordicHearthClose.Api.SafT;
@@ -24,8 +24,12 @@ public static class SafTFormat
 
     public static string Time(DateTimeOffset instant) => Oslo(instant).ToString("HH:mm:ss", CultureInfo.InvariantCulture);
 
-    /// <summary>Replaces characters XML 1.0 cannot carry (webhook text may contain control characters).</summary>
+    /// <summary>
+    /// Recorded text, unchanged. The webhook rejects invalid characters, but rows stored before
+    /// that rule may still have them; those stop the export instead of being altered.
+    /// </summary>
     public static string Text(string value) =>
-        string.Concat(value.EnumerateRunes().Select(r =>
-            r.Value > char.MaxValue || XmlConvert.IsXmlChar((char)r.Value) ? r.ToString() : "\uFFFD"));
+        PlainText.IsValid(value)
+            ? value
+            : throw new SafTExportException("A category or item name contains characters that are not allowed in the file.");
 }

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using NordicHearthClose.Api.Common;
@@ -131,9 +132,19 @@ public static partial class PaymentWebhookValidator
                 return Fail(WebhookErrorCodes.InvalidLineText, $"category must be 1-{MaxTextLength} characters.", $"{field}.category");
             }
 
+            if (!PlainText.IsValid(line.Category))
+            {
+                return Fail(WebhookErrorCodes.InvalidCharacters, "category contains control characters or characters not allowed in XML.", $"{field}.category");
+            }
+
             if (!IsValidText(line.Name))
             {
                 return Fail(WebhookErrorCodes.InvalidLineText, $"name must be 1-{MaxTextLength} characters.", $"{field}.name");
+            }
+
+            if (!PlainText.IsValid(line.Name))
+            {
+                return Fail(WebhookErrorCodes.InvalidCharacters, "name contains control characters or characters not allowed in XML.", $"{field}.name");
             }
 
             if (line.Quantity is not { } quantity || quantity is < 1 or > 99)
@@ -226,7 +237,7 @@ public static partial class PaymentWebhookValidator
     private static (ValidatedPaymentEvent?, ApiError?) Fail(string code, string message, string field) =>
         (null, new ApiError(code, message, field));
 
-    private static bool IsValidText(string? value) =>
+    private static bool IsValidText([NotNullWhen(true)] string? value) =>
         value is not null && value.Trim().Length is > 0 and <= MaxTextLength;
 
     private static bool TryGuid(string? value, string field, string invalidCode, out Guid result, out ApiError? error)
